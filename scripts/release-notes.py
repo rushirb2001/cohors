@@ -16,15 +16,25 @@ edit when a release goes out:
 
   python3 scripts/release-notes.py footer 0.7.7
       packaging/github-release/footer.md with the version filled in: the
-      install routes cargo-dist does not write into the GitHub Release. The
-      release-notes workflow appends it to the release.
+      install routes cargo-dist does not write into the GitHub Release.
+      `page` (below) ends the release's notes with it.
 
   python3 scripts/release-notes.py --since v0.7.7 summary 0.8.3
-  python3 scripts/release-notes.py --since v0.7.7 earlier 0.8.3
       Versions are cut as the work lands (scripts/version.sh) and a public
       release covers every one since the previous release (ADR-059): with
-      `--since`, `summary` and `stamp` merge all of them, and `earlier` prints
-      the full sections of the ones before this version, for the release body.
+      `--since`, `summary` and `stamp` merge all of them.
+
+  python3 scripts/release-notes.py --since v0.7.7 page 0.8.3 < notes.md
+      The finished notes of the GitHub release, from the notes cargo-dist
+      wrote for it (on standard input). cargo-dist opens them with the tagged
+      version's section alone, which for a release of several versions is its
+      last and often smallest change. This opens the page with the whole
+      release instead: what the maintainer wrote for it in
+      packaging/github-release/highlights/0.8.3.md when that file exists,
+      otherwise one line for each change of every version covered. Every
+      version's full section follows under "Also in this release", then the
+      footer. A release of one version with no highlights file keeps
+      cargo-dist's notes and gains the footer. See ADR-078.
 
 `--unreleased` reads the [Unreleased] section instead, to preview a release
 that has not been cut yet. Without it, a version the CHANGELOG has no section
@@ -39,6 +49,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
 FOOTER = ROOT / "packaging" / "github-release" / "footer.md"
+HIGHLIGHTS = ROOT / "packaging" / "github-release" / "highlights"
+NOTES_HEADING = "## Release Notes"  # how cargo-dist opens the notes it writes
+# The kinds of change, in the order Keep a Changelog lists them. A summary
+# that merges several versions puts its headings in this order.
+KINDS = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 REPO = "https://github.com/rushirb2001/cohors"
 START, END = "<!-- whats-new:start -->", "<!-- whats-new:end -->"
 
@@ -153,6 +168,10 @@ def summary(version, unreleased=False, since=None):
                     merged[heading] = []
                     order.append(heading)
                 merged[heading] += entries
+        # What is new first, whichever kind of change happened to land last:
+        # the newest version is often a lone fix, and its heading would
+        # otherwise open the summary of a release full of features.
+        order.sort(key=lambda h: KINDS.index(h) if h in KINDS else len(KINDS))
         out = []
         for heading in order:
             out += [f"### {heading}", ""] + [f"- {lead(e)}" for e in merged[heading]] + [""]
@@ -184,6 +203,63 @@ def stamp(path, version, unreleased=False, since=None):
     Path(path).write_text(f"{head}{START}\n{block}{END}{tail}", encoding="utf-8")
 
 
+def highlights(version):
+    """What the maintainer wrote to open this release's page, or None. Only
+    the file named for the tagged version counts, so last release's words can
+    never open this one. The name comes from a tag, so anything that is not
+    plainly a version (a path, say) names no file."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?", version):
+        return None
+    path = HIGHLIGHTS / f"{version}.md"
+    return path.read_text(encoding="utf-8").strip() if path.is_file() else None
+
+
+def full_sections(text, versions):
+    """`## Also in this release`, then each version's whole CHANGELOG section
+    under a heading of its own, with the section's headings one level down."""
+    out = "\n## Also in this release\n"
+    for v in versions:
+        body = section(text, v)
+        if body is None:
+            continue
+        out += (f"\n### {v}\n\n{body.strip()}\n"
+                .replace("\n### ", "\n#### ").replace("\n#### " + v, "\n### " + v, 1))
+    return out
+
+
+def page(body, version, since=None):
+    """The finished notes of a GitHub release. `body` is what cargo-dist
+    wrote: the tagged version's section under `## Release Notes`, then how to
+    install and what to download."""
+    if not body.endswith("\n"):
+        body += "\n"
+    text = CHANGELOG.read_text(encoding="utf-8")
+    versions = versions_since(text, version, since) if since else [version]
+    footer = "\n" + FOOTER.read_text(encoding="utf-8").replace("{version}", version)
+
+    opening = highlights(version)
+    if not opening and len(versions) > 1:
+        lines = summary(version, since=since)
+        if lines:
+            opening = (f"This release covers {len(versions)} versions, {versions[-1]} through "
+                       f"{versions[0]}. One line for each change; the full notes are under "
+                       f"\"Also in this release\".\n\n{lines.rstrip()}")
+    if not opening:
+        # One version and nothing written for it: its own section already
+        # leads the page, which is right.
+        return body + footer
+
+    # Take the tagged version's section off the top (it is listed with the
+    # others below) and keep everything cargo-dist wrote after it. Notes that
+    # do not open the way cargo-dist's do are kept whole, under the opening.
+    rest = body
+    if body.startswith(NOTES_HEADING):
+        following = re.search(r"^## ", body[len(NOTES_HEADING):], flags=re.M)
+        rest = body[len(NOTES_HEADING) + following.start():] if following else ""
+    sections = full_sections(text, versions) if versions else ""
+    return f"{NOTES_HEADING}\n\n{opening}\n\n{rest}{sections}{footer}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--unreleased", action="store_true",
@@ -194,24 +270,15 @@ def main():
     p.add_argument("file")
     p.add_argument("version")
     sub.add_parser("footer").add_argument("version")
-    p = sub.add_parser("earlier")
-    p.add_argument("version")
+    sub.add_parser("page").add_argument("version")
     parser.add_argument("--since", help="the previous public release (e.g. v0.7.7): "
                         "cover every version after it, not only this one")
     args = parser.parse_args()
     since = args.since.removeprefix("v") if args.since else None
     version = args.version.removeprefix("v")
 
-    if args.command == "earlier":
-        # The full sections of the versions this release covers besides its
-        # own (which cargo-dist already put in the GitHub release).
-        text = CHANGELOG.read_text(encoding="utf-8")
-        older = versions_since(text, version, since)[1:]
-        if older:
-            sys.stdout.write("\n## Also in this release\n")
-            for v in older:
-                sys.stdout.write(f"\n### {v}\n\n{section(text, v).strip()}\n"
-                                 .replace("\n### ", "\n#### ").replace("\n#### " + v, "\n### " + v, 1))
+    if args.command == "page":
+        sys.stdout.write(page(sys.stdin.read(), version, since))
         return
     if args.command == "summary":
         notes = summary(version, args.unreleased, since)

@@ -34,6 +34,9 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Test
         run: cargo test --all
+      # What a release's page on GitHub says is built by a script (ADR-078).
+      - name: Test the release notes script
+        run: python3 scripts/test_release_notes.py
 
   wasm:
     name: wasm build (core + web)

@@ -2,11 +2,16 @@ name: Release notes
 
 # Finishes the GitHub Release's notes. cargo-dist writes them from the
 # CHANGELOG's section for the tag and adds the installers it builds (shell,
-# Homebrew, npm) and the downloads; this appends the routes it does not know
-# about (PyPI and uv, crates.io, Docker, the VS Code extension, the Claude Code
-# plugin), from packaging/github-release/footer.md with the version filled in
-# by scripts/release-notes.py. It only ever appends, and only once: the footer
-# carries a marker, and notes that already have it are left alone.
+# Homebrew, npm) and the downloads. A release covers every version cut since
+# the previous one (ADR-059), so that section alone is the release's last and
+# often smallest change. scripts/release-notes.py rebuilds the page to open
+# with the whole release instead (ADR-078): what the maintainer wrote in
+# packaging/github-release/highlights/<version>.md, or else one line for each
+# change of every version; then cargo-dist's install and download sections,
+# every version's full notes, and the routes cargo-dist does not know about
+# (PyPI and uv, crates.io, Docker, the VS Code extension, the Claude Code
+# plugin) from packaging/github-release/footer.md. It does this once: the
+# footer carries a marker, and notes that already have it are left alone.
 #
 # Like the PyPI, crates.io, Docker and VS Code workflows, it starts when the
 # cargo-dist Release workflow finishes on a version tag, and asks GitHub
@@ -41,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # the previous release tag, for the notes (ADR-059)
-      - name: Append the footer
+      - name: Finish the notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_TAG: ${{ github.event.workflow_run.head_branch }}
@@ -61,11 +66,12 @@ jobs:
             exit 0
           fi
           # A public release covers every version cut since the previous one
-          # (ADR-059): cargo-dist wrote this version's section; add the rest.
+          # (ADR-059): cargo-dist wrote this version's section only. Rebuild
+          # the page so it opens with the whole release (ADR-078).
           git fetch --quiet --tags origin
           previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$tag^" 2>/dev/null || true)
-          if [ -n "$previous" ]; then
-            python3 scripts/release-notes.py --since "$previous" earlier "$tag" >> notes.md
-          fi
-          { echo; python3 scripts/release-notes.py footer "$tag"; } >> notes.md
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          python3 scripts/release-notes.py ${previous:+--since "$previous"} page "$tag" < notes.md > page.md
+          # Never publish a page that lost what cargo-dist wrote or the footer.
+          grep -q 'cohors:install-footer' page.md || { echo "the page for $tag has no footer" >&2; exit 1; }
+          [ "$(wc -c < page.md)" -gt "$(wc -c < notes.md)" ] || { echo "the page for $tag is shorter than the notes it was built from" >&2; exit 1; }
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file page.md

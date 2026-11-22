@@ -57,6 +57,22 @@ covers=$(awk -v prev="${previous#v}" '
 ' CHANGELOG.md | tr '\n' ' ')
 
 echo "publishing $version (covers: ${covers:-$version}; previous release: ${previous:-none})"
+
+# What the release's page on GitHub opens with (ADR-078). The Release notes
+# workflow reads the highlights from main, so they have to be committed.
+highlights="packaging/github-release/highlights/$version.md"
+# shellcheck disable=SC2086  # split the list of versions into words to count them
+set -- $covers
+if [ -f "$highlights" ]; then
+  if [ -n "$(git status --porcelain -- "$highlights")" ]; then
+    echo "$highlights has uncommitted edits: commit it first, or the page will not use it" >&2
+    exit 1
+  fi
+  echo "its page opens with $highlights"
+elif [ "$#" -gt 1 ]; then
+  echo "its page opens with one line for each change of those $# versions;"
+  echo "  to open it in your own words, write $highlights and commit it first"
+fi
 if [ "$dry" -eq 1 ]; then
   echo "dry run: nothing tagged or pushed"
   exit 0
