@@ -31,6 +31,22 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.5] — 2026-11-27
+
+### Changed
+
+- At a colour terminal the launch screen takes the whole screen, as the
+  dashboard does, with its action band pinned to the bottom, so opening the
+  dashboard from it is one continuous screen. When it closes it leaves three
+  lines in the terminal: where cohors looked, the headline, and the first
+  thing to do. A screen taller than the terminal shows what fits and says how
+  many lines are left.
+
+### Fixed
+
+- A click on the launch screen's buttons lands on the button under the
+  pointer whatever is in the terminal's scrollback.
+
 ## [0.9.4] — 2026-11-27
 
 ### Changed

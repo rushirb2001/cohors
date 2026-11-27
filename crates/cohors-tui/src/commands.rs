@@ -2542,19 +2542,7 @@ fn launch_screen(
     let width = look::get().width.max(40);
     let total = overview.repos.len();
 
-    // A folder's path as a person would say it: from home, with `~`.
-    let home = cohors_config::paths::home_dir()
-        .ok()
-        .and_then(|h| std::fs::canonicalize(h.as_str()).ok());
-    let short = |label: &str| -> String {
-        let real = std::fs::canonicalize(label).unwrap_or_else(|_| label.into());
-        match home.as_ref().and_then(|h| real.strip_prefix(h).ok()) {
-            Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-            Some(rest) => format!("~/{}", rest.display()),
-            None => label.to_string(),
-        }
-    };
-    let folders: Vec<String> = groups.iter().map(|g| short(&g.label)).collect();
+    let folders: Vec<String> = groups.iter().map(|g| folder_from_home(&g.label)).collect();
     let mut out = masthead(
         &overview.headline,
         &clip(
@@ -2905,6 +2893,20 @@ fn launch_screen(
     out
 }
 
+/// A folder's path as a person would say it: from home, with `~`. Real
+/// locations are compared, so a home reached through a link still shortens.
+fn folder_from_home(label: &str) -> String {
+    let home = cohors_config::paths::home_dir()
+        .ok()
+        .and_then(|h| std::fs::canonicalize(h.as_str()).ok());
+    let real = std::fs::canonicalize(label).unwrap_or_else(|_| label.into());
+    match home.as_ref().and_then(|h| real.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => label.to_string(),
+    }
+}
+
 /// How a title bar on the launch screen starts: bold, then its text colour.
 const BAR_OPEN: &str = "\x1b[1;38;2;";
 
@@ -3224,23 +3226,36 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
     let update = update
         .and_then(crate::update::Pending::state)
         .map(|state| state.notice());
-    print!(
-        "{}",
-        launch_screen(
-            &overview,
-            &pairs,
-            first_run,
-            tip.as_ref(),
-            update.as_deref(),
-            color
-        )
+    let screen = launch_screen(
+        &overview,
+        &pairs,
+        first_run,
+        tip.as_ref(),
+        update.as_deref(),
+        color,
     );
-    let _ = std::io::stdout().flush();
     // The tip counts as shown only when it was: the notice takes its place.
     if let (Some(env), Some(tip), None) = (&tip_env, &tip, &update) {
         cohors_fleet::tips::note_shown(env, std::slice::from_ref(tip), now_secs());
     }
 
+    // At a colour terminal the launch screen takes the whole screen, as the
+    // dashboard does, so the two are one experience; what it said is left in
+    // the terminal as a few lines when it closes.
+    if interactive && color {
+        let open = launch_full(&screen)?;
+        let folders: Vec<String> = pairs.iter().map(|(_, dir)| folder_from_home(dir)).collect();
+        let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+        print!("{}", launch_receipt(&overview, &folders, color));
+        let _ = std::io::stdout().flush();
+        return Ok(if open {
+            Onboard::Proceed
+        } else {
+            Onboard::Quit
+        });
+    }
+    print!("{screen}");
+    let _ = std::io::stdout().flush();
     // A real terminal is needed both to read the key and to run the dashboard
     // at all; without one the screen was printed as a report and we stop.
     if interactive && prompt_launch()? {
@@ -3248,6 +3263,176 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
     } else {
         Ok(Onboard::Quit)
     }
+}
+
+/// What the launch screen leaves behind in the terminal once it has closed:
+/// where cohors looked, the headline, and the first thing to do. Enough to
+/// read back later what the command found, without the whole screen.
+fn launch_receipt(overview: &cohors_core::Overview, folders: &[&str], color: bool) -> String {
+    let width = look::get().width.max(40);
+    let mut out = format!(
+        "  {} {}  {}\n",
+        brand(color, "cohors"),
+        dim(color, &format!("v{}", crate::ui::version_str())),
+        dim(
+            color,
+            &clip(
+                &format!("in {}", folders.join(", ")),
+                width.saturating_sub(20)
+            )
+        )
+    );
+    out.push_str(&format!(
+        "  {}\n",
+        clip(&overview.headline, width.saturating_sub(2))
+    ));
+    if let Some(action) = overview.actions.first() {
+        let who = action
+            .repos
+            .first()
+            .and_then(|id| overview.repos.iter().find(|r| &r.id == id))
+            .map(|r| format!(" ({})", crate::ui::text::safe(&r.name)))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "  {} {}{}\n",
+            dim(color, "next"),
+            bold(color, &action.title),
+            dim(color, &who)
+        ));
+    }
+    out
+}
+
+/// Puts the terminal back as it was when dropped (the normal screen, the
+/// cursor, no mouse reporting, cooked mode), so no way out of [`launch_full`],
+/// a panic included, leaves the shell on a blank alternate screen.
+struct FullScreen;
+
+impl Drop for FullScreen {
+    fn drop(&mut self) {
+        use ratatui::crossterm::{cursor, event, execute, terminal};
+        let _ = execute!(
+            std::io::stdout(),
+            event::DisableMouseCapture,
+            cursor::Show,
+            terminal::LeaveAlternateScreen
+        );
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+/// Show the launch screen on the whole screen and wait: `true` to open the
+/// dashboard (Enter, `y`, or a click on the open button), `false` to leave
+/// (`q`, Esc, Ctrl-C, or a click on quit).
+///
+/// The action band is pinned to the bottom rows and pulses while it waits. A
+/// screen with more lines than the terminal shows what fits and says how many
+/// are left, since everything on it is in the dashboard. Because the screen is
+/// drawn from the top, a click's row and column say exactly what was clicked.
+fn launch_full(screen: &str) -> Result<bool> {
+    use ratatui::crossterm::event::{
+        self, EnableMouseCapture, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
+    };
+    use ratatui::crossterm::terminal::{
+        Clear, ClearType, EnterAlternateScreen, enable_raw_mode, size,
+    };
+    use ratatui::crossterm::{cursor, execute, queue};
+
+    let band_lit = launch_action(true, true);
+    let band_rows = band_lit.lines().count() as u16;
+    let body: Vec<&str> = screen
+        .strip_suffix(band_lit.as_str())
+        .unwrap_or(screen)
+        .trim_end_matches('\n')
+        .lines()
+        .collect();
+
+    let mut out = std::io::stdout();
+    enable_raw_mode().context("entering raw mode for the launch screen")?;
+    let _guard = FullScreen;
+    execute!(out, EnterAlternateScreen, cursor::Hide, EnableMouseCapture)?;
+
+    let draw_band = |out: &mut std::io::Stdout, rows: u16, lit: bool| -> Result<()> {
+        let band = launch_action(true, lit);
+        for (i, line) in band.lines().enumerate() {
+            queue!(
+                out,
+                cursor::MoveTo(0, rows.saturating_sub(band_rows) + i as u16),
+                Clear(ClearType::CurrentLine)
+            )?;
+            write!(out, "{line}")?;
+        }
+        out.flush()?;
+        Ok(())
+    };
+    let draw = |out: &mut std::io::Stdout, lit: bool| -> Result<u16> {
+        let (_, rows) = size().unwrap_or((80, 24));
+        queue!(out, Clear(ClearType::All))?;
+        // One row is kept between the body and the band.
+        let room = usize::from(rows.saturating_sub(band_rows + 1));
+        let fits = body.len() <= room;
+        let shown = if fits {
+            body.len()
+        } else {
+            room.saturating_sub(1)
+        };
+        for (i, line) in body.iter().take(shown).enumerate() {
+            queue!(out, cursor::MoveTo(0, i as u16))?;
+            write!(out, "{line}")?;
+        }
+        if !fits && room > 0 {
+            queue!(out, cursor::MoveTo(0, shown as u16))?;
+            write!(
+                out,
+                "  {}",
+                dim(
+                    true,
+                    &format!(
+                        "\u{2026} {} more lines; all of it is in the dashboard",
+                        body.len() - shown
+                    )
+                )
+            )?;
+        }
+        draw_band(out, rows, lit)?;
+        Ok(rows)
+    };
+
+    let mut lit = true;
+    let mut rows = draw(&mut out, lit)?;
+    let open = loop {
+        match event::poll(std::time::Duration::from_millis(650)) {
+            Ok(true) => {}
+            Ok(false) => {
+                lit = !lit;
+                draw_band(&mut out, rows, lit)?;
+                continue;
+            }
+            Err(_) => break false,
+        }
+        match event::read() {
+            Ok(Event::Key(k)) => match k.code {
+                KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => break true,
+                KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => break false,
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break false,
+                _ => {}
+            },
+            Ok(Event::Mouse(m)) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                if m.row + band_rows < rows {
+                    continue;
+                }
+                match look::band_button_at("Open the dashboard", &LAUNCH_KEYS, m.column as usize) {
+                    Some(0) => break true,
+                    Some(_) => break false,
+                    None => {}
+                }
+            }
+            Ok(Event::Resize(..)) => rows = draw(&mut out, lit)?,
+            Ok(_) => {}
+            Err(_) => break false,
+        }
+    };
+    Ok(open)
 }
 
 /// First run of a bare `cohors` (no `--root`, no config). cohors auto-detects
@@ -3808,6 +3993,26 @@ mod tests {
             launch_screen(&o, &roots, true, None, None, false)
         });
         insta::assert_snapshot!("launch_screen_first_run", screen);
+    }
+
+    #[test]
+    fn the_launch_screen_leaves_a_short_summary_behind() {
+        let now = 1_700_000_000;
+        let fleet = cohors_core::demo::fleet(now);
+        let o = cohors_core::overview(&fleet, &[], &Default::default(), now);
+        let r = launch_receipt(&o, &["~/code", "~/work"], false);
+        let lines: Vec<&str> = r.lines().collect();
+        assert_eq!(lines.len(), 3, "{r}");
+        assert!(
+            lines[0].contains("cohors") && lines[0].contains("in ~/code, ~/work"),
+            "{r}"
+        );
+        assert!(lines[1].contains(&o.headline), "{r}");
+        assert!(
+            lines[2].contains("next") && lines[2].contains(&o.actions[0].title),
+            "{r}"
+        );
+        assert!(!r.contains('\x1b'));
     }
 
     #[test]
