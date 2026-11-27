@@ -5,6 +5,7 @@ pub mod hook;
 pub mod launchpad;
 pub mod look;
 pub mod next;
+pub mod pick;
 pub mod reads;
 pub mod watch;
 
@@ -36,7 +37,7 @@ impl std::error::Error for ExitCode {}
 /// `cohors init` — write a starter config and print its path. Auto-detects where
 /// the user keeps repos and seeds `roots` with them, so the first `cohors` run
 /// shows a populated fleet instead of an empty one.
-pub fn init(cli: &Cli, force: bool) -> Result<()> {
+pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
     let path: Utf8PathBuf = match &cli.config {
         Some(p) => Utf8PathBuf::from(p),
         None => cohors_config::paths::config_file().context("resolving the config path")?,
@@ -55,29 +56,171 @@ pub fn init(cli: &Cli, force: bool) -> Result<()> {
         );
         return Ok(());
     }
-    // `--root` seeds the roots as given; otherwise detect where repos live.
+    // `--root` seeds the roots as given; otherwise find where repos live, and
+    // at a terminal let the user tick which of those folders to keep.
     let roots = if cli.root.is_empty() {
         let home = cohors_config::paths::home_dir().ok();
-        cohors_fleet::detect_roots(home.as_deref())
+        let found = found_folders(home.as_deref());
+        let at_terminal = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+        if found.len() > 1 && at_terminal && !yes {
+            let color = wants_color(true);
+            // The same header and section rule every cohors screen opens with.
+            let total: usize = found.iter().map(|row| row.repos).sum();
+            print!(
+                "{}",
+                masthead(
+                    &format!(
+                        "{} in {}",
+                        plural(total, "repository", "repositories"),
+                        plural(found.len(), "folder", "folders")
+                    ),
+                    "found under your home folder",
+                    color
+                )
+            );
+            let heading = section(
+                "choose your folders",
+                "tick the ones cohors should watch",
+                color,
+            );
+            let footer = format!(
+                "\n{}",
+                key_bar(
+                    &[
+                        ("\u{2191}\u{2193}", "move"),
+                        ("space", "tick"),
+                        ("a", "all"),
+                        ("n", "none"),
+                        ("enter", "save"),
+                        ("q", "cancel")
+                    ],
+                    color
+                )
+            );
+            let mut picker = pick::Picker::new(found.into_iter().map(|f| f.row).collect());
+            match pick::run(&mut picker, color, &heading, &footer)? {
+                Some(chosen) => chosen,
+                None => {
+                    println!("  Nothing was written. Run `cohors init` again when you are ready.");
+                    return Ok(());
+                }
+            }
+        } else {
+            found.into_iter().map(|f| f.row.label).collect()
+        }
     } else {
         cli.root.clone()
     };
-    if path.exists() {
-        let backup = Utf8PathBuf::from(format!("{path}.bak"));
+    let color = wants_color(std::io::stdout().is_terminal());
+    if roots.is_empty() {
+        // Writing a config that points nowhere would make every later run
+        // look in the wrong place, so nothing is written.
+        print!(
+            "{}",
+            masthead(
+                "No git repositories found",
+                "looked through your home folder",
+                color
+            )
+        );
+        print!(
+            "{}",
+            section("name the folder", "no config was written", color)
+        );
+        let cmd = "cohors init --root <folder>";
+        print!(
+            "{}",
+            guide_row(cmd, "the folder that holds your repos", cmd.len(), color)
+        );
+        return Ok(());
+    }
+    let backup = Utf8PathBuf::from(format!("{path}.bak"));
+    let kept_old = path.exists();
+    if kept_old {
         std::fs::copy(&path, &backup)
             .with_context(|| format!("keeping the old config as {backup}"))?;
-        println!("Kept the old config as {backup}");
     }
     cohors_config::write_starter(&path, true, &roots)
         .with_context(|| format!("writing config to {path}"))?;
-    println!("Wrote starter config to {path}");
-    if roots.is_empty() {
-        println!("No repos auto-detected — edit `roots` to point at your code, then run `cohors`.");
-    } else {
-        println!("Roots: {}", roots.join(", "));
-        println!("Run `cohors` to see your fleet (edit `roots` to adjust).");
+    print!(
+        "{}",
+        section("watching", &plural(roots.len(), "folder", "folders"), color)
+    );
+    for root in &roots {
+        print!("{}", guide_row(root, "", 0, color));
+    }
+    println!();
+    print!(
+        "{}",
+        section("saved", &crate::ui::abbrev_home(path.as_str()), color)
+    );
+    let rows = [
+        ("cohors", "see your fleet"),
+        ("cohors init --force", "choose the folders again"),
+    ];
+    let w = rows.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
+    for (cmd, why) in rows {
+        print!("{}", guide_row(cmd, why, w, color));
+    }
+    if kept_old {
+        let kept = crate::ui::abbrev_home(backup.as_str());
+        println!(
+            "\n  {}",
+            dim(color, &format!("The old config is kept as {kept}"))
+        );
     }
     Ok(())
+}
+
+/// One folder `cohors init` offers, with the number of repos behind it.
+struct Found {
+    row: pick::Row,
+    repos: usize,
+}
+
+/// The folders `cohors init` offers: every folder under home that holds repos,
+/// then the folder the command was run in when that is somewhere else.
+fn found_folders(home: Option<&camino::Utf8Path>) -> Vec<Found> {
+    let mut rows: Vec<Found> = cohors_fleet::candidates(home)
+        .into_iter()
+        .map(|c| Found {
+            row: pick::Row {
+                label: c.root,
+                note: plural(c.repos, "repository", "repositories"),
+                on: true,
+            },
+            repos: c.repos,
+        })
+        .collect();
+    // Compare real locations: a home reached through a link (`/tmp` on macOS)
+    // must not come back as a second folder that is really home itself.
+    let real = |path: String| -> std::path::PathBuf {
+        std::fs::canonicalize(&path).unwrap_or_else(|_| path.into())
+    };
+    let expand = |root: &str| match (home, root.strip_prefix("~/")) {
+        (Some(home), Some(rest)) => real(home.join(rest).to_string()),
+        _ => real(root.to_string()),
+    };
+    let home_real = home.map(|h| real(h.to_string()));
+    for root in cohors_fleet::detect_roots(home) {
+        let full = expand(&root);
+        let is_home = home_real.as_ref().is_some_and(|h| h.starts_with(&full));
+        let covered = rows.iter().any(|f| {
+            let have = expand(&f.row.label);
+            full.starts_with(&have) || have.starts_with(&full)
+        });
+        if !is_home && !covered {
+            rows.push(Found {
+                row: pick::Row {
+                    label: root,
+                    note: "where you are now".into(),
+                    on: true,
+                },
+                repos: 0,
+            });
+        }
+    }
+    rows
 }
 
 /// `cohors scan` — discover + snapshot all repos and report them.
@@ -2318,7 +2461,7 @@ fn nothing_found_hint(cmd: &str, roots: &[String], color: bool) -> String {
         (format!("{cmd} --root ~/code"), "look in one folder"),
         (
             "cohors init".to_string(),
-            "detect where your repos live and save it",
+            "find your repos and tick the folders to watch",
         ),
         (
             "cohors demo".to_string(),
@@ -2861,11 +3004,20 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
 /// re-run in a loop, so a "press Enter" gate there is a keypress on every
 /// iteration. The empty-fleet guard still applies: watching nothing is worse
 /// than being told why.
-fn onboard(scanner: &Arc<crate::scan::Scanner>, watch: bool) -> Result<Onboard> {
+fn onboard(scanner: &Arc<crate::scan::Scanner>, cli: &Cli) -> Result<Onboard> {
+    let watch = cli.watch;
     let home = cohors_config::paths::home_dir().ok();
     let detected = cohors_fleet::detect_roots(home.as_deref());
 
     if detected.is_empty() {
+        // Nothing in the usual places. At a terminal, look through the home
+        // folder and let the person tick what to watch: that is asked, never
+        // assumed, and it saves a config so the next run opens the fleet.
+        let at_terminal = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+        if at_terminal && !found_folders(home.as_deref()).is_empty() {
+            init(cli, false, false)?;
+            return Ok(Onboard::Quit);
+        }
         let color = wants_color(std::io::stdout().is_terminal());
         print!("{}", tui_welcome(&scanner.roots(), color));
         let _ = std::io::stdout().flush();
@@ -3052,7 +3204,7 @@ pub fn run_tui(cli: &Cli) -> Result<()> {
     } else if configured {
         scanner
     } else {
-        match onboard(&scanner, cli.watch)? {
+        match onboard(&scanner, cli)? {
             Onboard::Proceed => scanner,
             Onboard::Quit => return Ok(()),
         }

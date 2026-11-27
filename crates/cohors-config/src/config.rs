@@ -516,13 +516,29 @@ max_action_targets = 50
 /// Render the starter config with a concrete `roots` line. Empty `roots` keeps
 /// the commented placeholder (so a no-detection `cohors init` still writes a
 /// valid, edit-me file).
+/// `text` as a TOML basic string: quotes, backslashes and control characters
+/// escaped, so a folder name can never end the string or add a key.
+fn toml_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 pub fn starter_config(roots: &[String]) -> String {
     if roots.is_empty() {
         return STARTER_CONFIG.to_string();
     }
     let list = roots
         .iter()
-        .map(|r| format!("\"{r}\""))
+        .map(|r| toml_string(r))
         .collect::<Vec<_>>()
         .join(", ");
     STARTER_CONFIG.replace("roots = [\"~/projects\"]", &format!("roots = [{list}]"))
@@ -894,6 +910,14 @@ mod tests {
         assert_eq!(c.roots, ["~/projects"]);
         assert!(c.stop_at_repo);
         assert!(c.validate().is_empty(), "starter must be warning-free");
+    }
+
+    #[test]
+    fn a_root_with_a_quote_in_it_cannot_add_to_the_config() {
+        let text = starter_config(&["~/a\"]\nmax_depth = 99\n#".to_string()]);
+        let parsed: Config = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.roots, ["~/a\"]\nmax_depth = 99\n#"]);
+        assert_ne!(parsed.max_depth, 99);
     }
 
     #[test]

@@ -82,13 +82,16 @@ pub struct Cli {
 pub enum Command {
     /// Write a starter config file and print its path.
     #[command(
-        after_help = "Examples:\n  cohors init                       detect your repos and write a config\n  cohors init --root ~/code         seed it with one folder\n  cohors init --force               start over (the old file is kept as .bak)"
+        after_help = "Examples:\n  cohors init                       find your repos and tick the folders to watch\n  cohors init --root ~/code         seed it with one folder\n  cohors init --force               start over (the old file is kept as .bak)"
     )]
     #[command(display_order = 23)]
     Init {
         /// Overwrite an existing config file.
         #[arg(long)]
         force: bool,
+        /// Keep every folder found, without showing the list to tick.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// List every repo cohors finds, without reading them (no TUI).
     ///

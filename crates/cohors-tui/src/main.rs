@@ -135,7 +135,7 @@ fn main() -> anyhow::Result<()> {
     let pending = one_off.then(|| update::check_in_background(updates()));
 
     let result = match &cli.command {
-        Some(Command::Init { force }) => commands::init(&cli, *force),
+        Some(Command::Init { force, yes }) => commands::init(&cli, *force, *yes),
         Some(Command::Discover { deep, json }) => commands::discover(&cli, *deep, *json),
         Some(Command::Scan { deep, select, json }) => {
             commands::scan(&cli, select.as_deref(), *json, *deep)

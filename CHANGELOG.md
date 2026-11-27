@@ -31,6 +31,35 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.3] — 2026-11-27
+
+### Added
+
+- `cohors init` shows the folders it found as a list of tick boxes, each with
+  its number of repositories, and saves the ones you tick. Space ticks, `a`
+  and `n` tick all or none, Enter saves, `q` leaves without writing.
+  `cohors init --yes` (or running it without a terminal) keeps every folder
+  found and asks nothing.
+- A first run at a terminal that finds nothing in the well-known folders opens
+  the same list, so repos kept in `~/work/clients/acme` or `~/Documents/side`
+  are one Enter away instead of "No git repositories found".
+
+### Changed
+
+- Key hints under a report are drawn in cohors's own plum instead of a white
+  block, and `cohors init` reports what it saved in the same sections as every
+  other command.
+
+### Fixed
+
+- `cohors init` looks through the whole home folder for repositories, not only
+  folders with a well-known name (`~/code`, `~/projects` and so on). Hidden
+  folders, media and build output are skipped.
+- `cohors init` no longer writes a config pointing at `~/projects` when it
+  finds nothing; it writes no file and says how to name the folder.
+- A folder name with a quote or a control character in it can no longer alter
+  the config file it is written to.
+
 ## [0.9.2] — 2026-11-21
 
 ### Fixed

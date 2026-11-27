@@ -602,12 +602,18 @@ pub fn key_bar(keys: &[(&str, &str)], color: bool) -> String {
             )
         }
         Style::Panel => {
-            // Keycaps: reverse video, or brackets without colour.
+            // Keycaps in the band's colours, or brackets without colour.
             let parts: Vec<String> = keys
                 .iter()
                 .map(|(key, what)| {
+                    // The masthead band's own plum and light text, so a key
+                    // looks like part of cohors and not a white block.
                     let cap = if color {
-                        sgr(color, "1;7", &format!(" {key} "))
+                        sgr(
+                            color,
+                            "1;38;2;243;230;239;48;2;58;34;54",
+                            &format!(" {key} "),
+                        )
                     } else {
                         format!("[{key}]")
                     };

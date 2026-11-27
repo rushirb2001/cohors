@@ -75,6 +75,145 @@ pub fn detect_roots(home: Option<&Utf8Path>) -> Vec<String> {
     display
 }
 
+/// A folder that holds git repos, and how many: one line of the list
+/// `cohors init` lets the user tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// The folder, home-relative (`~/work/clients`).
+    pub root: String,
+    /// How many repos the sweep found under it.
+    pub repos: usize,
+}
+
+/// How far below home the sweep looks for a `.git`: far enough for
+/// `~/work/clients/acme/api`.
+const SWEEP_DEPTH: usize = 5;
+
+/// The most folders one sweep opens. A home folder can hold a photo library
+/// or a mail archive; past this the sweep keeps what it has found.
+const SWEEP_BUDGET: usize = 20_000;
+
+/// Folders that hold a person's media, installed programs or build output,
+/// not their code.
+const NOT_CODE: &[&str] = &[
+    "Library",
+    "Applications",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    "node_modules",
+    "target",
+    "vendor",
+];
+
+/// Every folder under home that holds git repos, wherever it is, with the
+/// number of repos in each, the fullest first.
+///
+/// Unlike [`detect_roots`], which only tries well-known names, this walks the
+/// home folder, so it is only used where a person is asked what to keep
+/// (`cohors init`, and a first run at a terminal): nothing that runs
+/// unattended (the MCP server, the web server) widens what it reads this way.
+/// It walks the home folder (hidden folders, media and build output left out, to a fixed
+/// depth and a fixed number of folders). Repos are grouped by the folder they
+/// sit in; groups under the same top-level folder are merged into the folder
+/// they share, so `~/code/a` and `~/code/org/b` read as one `~/code`. The home
+/// folder itself is never returned: a repo sitting directly in it is listed
+/// on its own.
+pub fn candidates(home: Option<&Utf8Path>) -> Vec<Candidate> {
+    let Some(home) = home else {
+        return Vec::new();
+    };
+    let mut repos: Vec<std::path::PathBuf> = Vec::new();
+    let mut budget = SWEEP_BUDGET;
+    sweep(home.as_std_path(), SWEEP_DEPTH, &mut budget, &mut repos);
+
+    // The folder each repo sits in, relative to home, grouped by its first part.
+    let mut groups: std::collections::BTreeMap<String, (Vec<String>, usize)> = Default::default();
+    for repo in &repos {
+        let Ok(rel) = repo.strip_prefix(home.as_std_path()) else {
+            continue;
+        };
+        let parts: Vec<String> = rel
+            .components()
+            .filter_map(|c| c.as_os_str().to_str().map(str::to_owned))
+            .collect();
+        let Some(first) = parts.first() else { continue };
+        // A repo directly in home is its own entry; any other is filed under
+        // the folder that holds it.
+        let holder = if parts.len() == 1 {
+            parts.clone()
+        } else {
+            parts[..parts.len() - 1].to_vec()
+        };
+        let (shared, count) = groups
+            .entry(first.clone())
+            .or_insert_with(|| (holder.clone(), 0));
+        let keep = shared
+            .iter()
+            .zip(&holder)
+            .take_while(|(a, b)| a == b)
+            .count();
+        shared.truncate(keep.max(1));
+        *count += 1;
+    }
+
+    let mut found: Vec<Candidate> = groups
+        .into_values()
+        .map(|(shared, repos)| Candidate {
+            root: format!("~/{}", shared.join("/")),
+            repos,
+        })
+        .collect();
+    found.sort_by(|a, b| b.repos.cmp(&a.repos).then_with(|| a.root.cmp(&b.root)));
+    found
+}
+
+/// Collect every repo under `dir`, down to `depth` folders, without looking
+/// inside a repo once it is found.
+fn sweep(
+    dir: &std::path::Path,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<std::path::PathBuf>,
+) {
+    if depth == 0 || *budget == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // `file_type` does not follow links, so a link to a folder is skipped
+        // and the walk cannot loop.
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        // A name with a control character, a quote or a backslash in it is
+        // not offered: it would be printed to a terminal and written into the
+        // config file exactly as it is.
+        let odd = name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\\'));
+        if name.starts_with('.') || odd || NOT_CODE.contains(&name) {
+            continue;
+        }
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        if path.join(".git").exists() {
+            out.push(path);
+        } else {
+            sweep(&path, depth - 1, budget, out);
+        }
+    }
+}
+
 /// Shallow check: does `dir` (or a descendant within `depth`) contain a `.git`?
 /// Stops at the first hit and skips dependency/build noise.
 fn contains_repo(dir: &std::path::Path, depth: usize) -> bool {
@@ -154,6 +293,63 @@ mod tests {
         // A bare, repo-less directory is not a root.
         fs::create_dir_all(root.join("empty/sub")).unwrap();
         assert!(!contains_repo(&root.join("empty"), 2));
+    }
+
+    #[test]
+    fn repos_outside_the_usual_folders_are_still_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Utf8Path::from_path(tmp.path()).unwrap();
+        touch_repo(&tmp.path().join("work/clients/acme/api"));
+        touch_repo(&tmp.path().join("work/clients/acme/web"));
+        touch_repo(&tmp.path().join("Documents/side/tool"));
+        // Not code: a hidden tool checkout, an app's files, build output.
+        touch_repo(&tmp.path().join(".oh-my-zsh"));
+        touch_repo(&tmp.path().join("Library/Caches/some-app"));
+        touch_repo(&tmp.path().join("Documents/side/tool/node_modules/dep"));
+        // A name that would not survive a terminal or a config file is left out.
+        touch_repo(&tmp.path().join("work/bad\u{1b}[31mname"));
+
+        let found = candidates(Some(home));
+        assert_eq!(
+            found,
+            [
+                Candidate {
+                    root: "~/work/clients/acme".into(),
+                    repos: 2
+                },
+                Candidate {
+                    root: "~/Documents/side".into(),
+                    repos: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn folders_under_one_top_folder_are_offered_as_the_folder_they_share() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Utf8Path::from_path(tmp.path()).unwrap();
+        touch_repo(&tmp.path().join("code/alpha"));
+        touch_repo(&tmp.path().join("code/org/beta"));
+        touch_repo(&tmp.path().join("code/org/team/gamma"));
+        // A repo sitting directly in home is listed on its own, never as home.
+        touch_repo(&tmp.path().join("dotfiles"));
+
+        let found = candidates(Some(home));
+        assert_eq!(
+            found,
+            [
+                Candidate {
+                    root: "~/code".into(),
+                    repos: 3
+                },
+                Candidate {
+                    root: "~/dotfiles".into(),
+                    repos: 1
+                },
+            ]
+        );
+        assert!(candidates(None).is_empty());
     }
 
     #[test]

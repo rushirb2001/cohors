@@ -24,7 +24,7 @@ pub mod watch;
 
 pub use checkout::{Checkout, checkout_at, repository_with_worktrees_at};
 pub use detail::{DetailBundle, detail_bundle};
-pub use detect::detect_roots;
+pub use detect::{Candidate, candidates, detect_roots};
 pub use overview::{LaunchpadBundle, fleet_commits, launchpad_bundle, overview};
 pub use scanner::{Discovery, FleetError, Scanner};
 pub use suggest::{Suggestions, agent_sessions, repo_containing, suggestions};
