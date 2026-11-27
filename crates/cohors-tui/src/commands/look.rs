@@ -567,6 +567,89 @@ pub fn severity_mark(severity: cohors_core::Severity, color: bool) -> String {
     }
 }
 
+/// The keys that work here, as a band three rows tall and the full width of
+/// the look: `label` on the left and each key on the right as an outlined
+/// button (`⏎ enter  open`). `lit` picks the bright or the deep plum, so a
+/// caller that waits for a key can pulse it. `None` when the buttons would not
+/// fit the width; the caller falls back to plain key caps.
+pub fn action_band(label: &str, keys: &[(&str, &str)], lit: bool) -> Option<String> {
+    let width = get().width.max(40);
+    let (bg, fg) = if lit {
+        ("214;120;196", "24;16;22")
+    } else {
+        ("112;60;102", "243;230;239")
+    };
+    let mut rows = [String::new(), String::new(), String::new()];
+    for (key, what) in keys {
+        let key = if *key == "enter" {
+            "\u{23ce} enter"
+        } else {
+            key
+        };
+        let text = format!("{key}  {what}");
+        let w = text.chars().count() + 2;
+        rows[0].push_str(&format!(" \u{256d}{}\u{256e}", "\u{2500}".repeat(w)));
+        rows[1].push_str(&format!(" \u{2502} {text} \u{2502}"));
+        rows[2].push_str(&format!(" \u{2570}{}\u{256f}", "\u{2500}".repeat(w)));
+    }
+    let label = if label.is_empty() {
+        String::new()
+    } else {
+        format!("  {label}")
+    };
+    if label.chars().count() + rows[1].chars().count() + 2 > width {
+        return None;
+    }
+    let lefts = ["", label.as_str(), ""];
+    let mut out = String::new();
+    for (left, right) in lefts.iter().zip(&rows) {
+        let pad = width - left.chars().count() - right.chars().count() - 2;
+        out.push_str(&format!(
+            "\x1b[1;38;2;{fg};48;2;{bg}m{left}{}{right}  \x1b[0m\n",
+            " ".repeat(pad)
+        ));
+    }
+    Some(out)
+}
+
+/// Which of the band's buttons the terminal column `col` (counted from 0) is
+/// on, as an index into `keys`: the same layout [`action_band`] draws, so a
+/// click lands on the button the eye sees. `None` between or beside them, or
+/// when the band does not fit and was not drawn.
+pub fn band_button_at(label: &str, keys: &[(&str, &str)], col: usize) -> Option<usize> {
+    let width = get().width.max(40);
+    let widths: Vec<usize> = keys
+        .iter()
+        .map(|(key, what)| {
+            let key = if *key == "enter" {
+                "\u{23ce} enter"
+            } else {
+                key
+            };
+            // a space, an edge, a space, the text, a space, an edge
+            1 + 1 + 1 + format!("{key}  {what}").chars().count() + 1 + 1
+        })
+        .collect();
+    let all: usize = widths.iter().sum();
+    let label = if label.is_empty() {
+        0
+    } else {
+        label.chars().count() + 2
+    };
+    if label + all + 2 > width {
+        return None;
+    }
+    let mut start = width - all - 2;
+    for (i, w) in widths.iter().enumerate() {
+        // The button itself starts after its leading space.
+        if col > start && col < start + w {
+            return Some(i);
+        }
+        start += w;
+    }
+    None
+}
+
 /// The keys that work here: `enter  open the dashboard    q  quit`.
 pub fn key_bar(keys: &[(&str, &str)], color: bool) -> String {
     let look = get();
@@ -600,6 +683,9 @@ pub fn key_bar(keys: &[(&str, &str)], color: bool) -> String {
                     &format!("{}{}{}", ink.bl, ink.h.repeat(inner), ink.br)
                 ),
             )
+        }
+        Style::Panel if color && action_band("", keys, true).is_some() => {
+            action_band("", keys, true).unwrap_or_default()
         }
         Style::Panel => {
             // Keycaps in the band's colours, or brackets without colour.
@@ -656,6 +742,54 @@ pub fn key_bar(keys: &[(&str, &str)], color: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_lands_on_the_button_under_it() {
+        let keys = [("enter", "open"), ("q", "quit")];
+        let look = Look {
+            style: Style::Panel,
+            ascii: false,
+            width: 96,
+        };
+        with(look, || {
+            let width = get().width.max(40);
+            let band = action_band("Open the dashboard", &keys, true).expect("fits");
+            let row: String = band.lines().nth(1).unwrap().to_string();
+            // Strip the colour codes to get what is on screen, column by column.
+            let mut plain = String::new();
+            let mut esc = false;
+            for c in row.chars() {
+                match (esc, c) {
+                    (false, '\x1b') => esc = true,
+                    (true, 'm') => esc = false,
+                    (true, _) => {}
+                    (false, c) => plain.push(c),
+                }
+            }
+            let chars: Vec<char> = plain.chars().collect();
+            assert_eq!(chars.len(), width);
+            let col_of = |word: &str| {
+                plain
+                    .find(word)
+                    .map(|b| plain[..b].chars().count())
+                    .unwrap()
+            };
+            assert_eq!(
+                band_button_at("Open the dashboard", &keys, col_of("enter")),
+                Some(0)
+            );
+            assert_eq!(
+                band_button_at("Open the dashboard", &keys, col_of("quit")),
+                Some(1)
+            );
+            // The label on the left and the far edge are not buttons.
+            assert_eq!(
+                band_button_at("Open the dashboard", &keys, col_of("Open")),
+                None
+            );
+            assert_eq!(band_button_at("Open the dashboard", &keys, width - 1), None);
+        });
+    }
 
     #[test]
     fn every_style_parses_by_name() {

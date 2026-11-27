@@ -31,6 +31,24 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.4] — 2026-11-27
+
+### Changed
+
+- The launch screen (what a plain `cohors` shows before the dashboard) is
+  redrawn in the dashboard's own look. It opens with **Checked**: the six
+  things cohors looks for in every repository, each as a number or a green
+  tick. **Do next** and **Repositories** carry the dashboard's card numbers
+  and title bars. Each folder is a block of its own, named from home
+  (`~/code`), with a line running down to every repository in it: those that
+  need something one per line with the reason in words, the clean ones in
+  columns with a tick each.
+- The keys under the launch screen, the folder list in `cohors init` and the
+  other pick lists are a band of outlined buttons, and on the launch screen it
+  pulses while it waits.
+- Those buttons can be clicked. In `cohors init` a click on a folder ticks or
+  unticks it.
+
 ## [0.9.3] — 2026-11-27
 
 ### Added

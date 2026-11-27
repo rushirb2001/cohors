@@ -83,22 +83,8 @@ pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
                 "tick the ones cohors should watch",
                 color,
             );
-            let footer = format!(
-                "\n{}",
-                key_bar(
-                    &[
-                        ("\u{2191}\u{2193}", "move"),
-                        ("space", "tick"),
-                        ("a", "all"),
-                        ("n", "none"),
-                        ("enter", "save"),
-                        ("q", "cancel")
-                    ],
-                    color
-                )
-            );
             let mut picker = pick::Picker::new(found.into_iter().map(|f| f.row).collect());
-            match pick::run(&mut picker, color, &heading, &footer)? {
+            match pick::run(&mut picker, color, &heading)? {
                 Some(chosen) => chosen,
                 None => {
                     println!("  Nothing was written. Run `cohors init` again when you are ready.");
@@ -2521,13 +2507,29 @@ fn config_path(cli: &Cli) -> Result<Utf8PathBuf> {
 /// dashboard for the rest.
 const LAUNCH_STEPS: usize = 4;
 
-/// The launch screen: what cohors found and the first things worth doing,
-/// shown in the plain terminal before the dashboard takes the screen. It is
-/// the dashboard's own headline and "Do next" list, so the two never disagree.
+/// The launch screen: what cohors checked, what to do first and what it
+/// found, shown in the plain terminal before the dashboard takes the screen.
 ///
-/// `first_run` is the bare `cohors` with no config: it also lists the folders
-/// that were gathered and how to look in just one. `color` gates the ANSI;
-/// otherwise pure so it's unit-testable.
+/// It is drawn in the dashboard's own look, so the two read as one tool: each
+/// part opens with a filled title bar (Do next is card 1 and Repositories
+/// card 5, as on the dashboard) and sits on the dashboard's panel colour, with
+/// a line of bare terminal between one part and the next.
+///
+/// - **Checked**: the six things cohors looks for in every repository, each
+///   as a number in colour or, with nothing to report, a green tick. It is
+///   why the tool is installed, said before anything else.
+/// - **Do next**: the dashboard's own first steps, so the two never disagree.
+/// - **Repositories**: one block per folder. Under the folder's name a line
+///   runs down to each repository, as `tree` draws a folder: first those that
+///   need something, one per line with the reason in words, then the clean
+///   ones in columns, each with its tick.
+/// - The one action, opening the dashboard, is a band at the bottom
+///   ([`launch_action`]).
+///
+/// `first_run` is the bare `cohors` with no config: it adds how to look in
+/// just one folder. `color` gates the ANSI, the box-drawing lines and the
+/// panel colour; without it every part is plain text under a ruled heading.
+/// Pure, so it is unit-tested.
 fn launch_screen(
     overview: &cohors_core::Overview,
     roots: &[(String, String)],
@@ -2537,19 +2539,130 @@ fn launch_screen(
     color: bool,
 ) -> String {
     let groups = found_groups(overview, roots);
-    let where_at = match groups.as_slice() {
-        [one] => format!("in {}", one.label),
-        many => format!(
-            "in {}: {}",
-            plural(many.len(), "folder", "folders"),
-            many.iter()
-                .map(|g| g.label.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
-    let mut out = masthead(&overview.headline, &where_at, color);
     let width = look::get().width.max(40);
+    let total = overview.repos.len();
+
+    // A folder's path as a person would say it: from home, with `~`.
+    let home = cohors_config::paths::home_dir()
+        .ok()
+        .and_then(|h| std::fs::canonicalize(h.as_str()).ok());
+    let short = |label: &str| -> String {
+        let real = std::fs::canonicalize(label).unwrap_or_else(|_| label.into());
+        match home.as_ref().and_then(|h| real.strip_prefix(h).ok()) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+            Some(rest) => format!("~/{}", rest.display()),
+            None => label.to_string(),
+        }
+    };
+    let folders: Vec<String> = groups.iter().map(|g| short(&g.label)).collect();
+    let mut out = masthead(
+        &overview.headline,
+        &clip(
+            &format!("in {}", folders.join(", ")),
+            width.saturating_sub(16),
+        ),
+        color,
+    );
+
+    // A title bar the full width: `left` on a tinted band, `right` at its end.
+    // Without colour it is the same words on a ruled line.
+    let bar = |left: &str, right: &str, bg: &str, fg: &str| -> String {
+        if !color {
+            let left = left.trim();
+            let right = right.trim();
+            let fill =
+                width.saturating_sub(2 + 3 + left.chars().count() + 2 + right.chars().count());
+            return format!("  -- {left} {} {right}\n", "-".repeat(fill.max(2)));
+        }
+        let pad = width.saturating_sub(left.chars().count() + right.chars().count());
+        format!(
+            "{BAR_OPEN}{fg};48;2;{bg}m{left}\x1b[22;38;2;170;170;176m{}{right}\x1b[0m\n",
+            " ".repeat(pad)
+        )
+    };
+    let green = |text: &str| sgr(color, "38;2;120;190;130", text);
+    let tick = green(if color { "\u{2713}" } else { "+" });
+
+    // ── Checked ──────────────────────────────────────────────────────────
+    out.push_str(&bar(
+        "     \u{2713} Checked",
+        "every repository, for work that could be lost  ",
+        "52;72;60",
+        "130;190;140",
+    ));
+    let f = &overview.figures;
+    // (count, one, many, when there are none, the number's colour)
+    let checks: [(u64, &str, &str, &str, &str); 6] = [
+        (
+            f.unpushed_commits as u64,
+            "commit not pushed",
+            "commits not pushed",
+            "nothing unpushed",
+            "1;38;2;214;96;84",
+        ),
+        (
+            f.uncommitted_files as u64,
+            "file not committed",
+            "files not committed",
+            "nothing uncommitted",
+            "1;38;2;214;158;72",
+        ),
+        (
+            f.worktrees_holding_work as u64,
+            "worktree holding work",
+            "worktrees holding work",
+            "no work left in worktrees",
+            "1;38;2;214;96;84",
+        ),
+        (
+            f.behind_repos as u64,
+            "repository behind",
+            "repositories behind",
+            "none behind their remote",
+            "1;38;2;110;150;200",
+        ),
+        (
+            f.stashes as u64,
+            "stash",
+            "stashes",
+            "no stashes",
+            "1;38;2;110;150;200",
+        ),
+        (
+            f.stale_fetch_repos as u64,
+            "not fetched lately",
+            "not fetched lately",
+            "all fetched recently",
+            "1;38;2;150;150;160",
+        ),
+    ];
+    let per_row = if width >= 96 { 3 } else { 2 };
+    let cell = width.saturating_sub(6) / per_row;
+    for row in checks.chunks(per_row) {
+        let mut line = String::from("      ");
+        for (n, one, many, none, code) in row {
+            let (shown, used) = if *n == 0 {
+                (
+                    format!("{tick} {}", dim(color, none)),
+                    2 + none.chars().count(),
+                )
+            } else {
+                let word = if *n == 1 { one } else { many };
+                let num = n.to_string();
+                (
+                    format!("{} {word}", sgr(color, code, &num)),
+                    num.len() + 1 + word.chars().count(),
+                )
+            };
+            line.push_str(&shown);
+            line.push_str(&" ".repeat(cell.saturating_sub(used)));
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out.push('\n');
+
+    // ── Do next ──────────────────────────────────────────────────────────
     let name_of = |id: &str| {
         overview
             .repos
@@ -2558,73 +2671,222 @@ fn launch_screen(
             .map(|r| crate::ui::text::safe(&r.name))
             .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id).to_string())
     };
-
-    if overview.actions.is_empty() {
-        out.push_str(&section("do next", "nothing needs you right now", color));
+    let steps_note = if overview.actions.is_empty() {
+        "nothing needs you right now  "
     } else {
-        out.push_str(&section("do next", "most urgent first", color));
-        for action in overview.actions.iter().take(LAUNCH_STEPS) {
-            // Which repos it is about, so the step says where, not only what.
-            let names: Vec<String> = action.repos.iter().map(|id| name_of(id)).collect();
-            let room = width.saturating_sub(4 + BLOCK_W + 2 + action.title.chars().count() + 3);
-            let mut repos = String::new();
-            if !names.is_empty() && room >= 8 {
-                let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-                let more = names.len().saturating_sub(3);
-                let text = if more > 0 {
-                    format!("{shown} +{more}")
-                } else {
-                    shown
-                };
-                repos = format!("  {}", dim(color, &clip(&text, room)));
-            }
-            out.push_str(&format!(
-                "    {}  {}{repos}\n",
-                severity_mark(action.severity, color),
-                bold(color, &action.title),
-            ));
-        }
-        let more = overview.actions.len().saturating_sub(LAUNCH_STEPS);
-        if more > 0 {
-            out.push_str(&format!(
-                "    {}  {}\n",
-                " ".repeat(BLOCK_W),
-                dim(color, &format!("and {more} more in the dashboard"))
-            ));
-        }
+        "most urgent first  "
+    };
+    out.push_str(&bar(
+        "  1  \u{25b6} Do next",
+        steps_note,
+        "70;44;66",
+        "224;154;212",
+    ));
+    for action in overview.actions.iter().take(LAUNCH_STEPS) {
+        // Which repos it is about, so the step says where, not only what.
+        let names: Vec<String> = action.repos.iter().take(3).map(|id| name_of(id)).collect();
+        let more = action.repos.len().saturating_sub(3);
+        let who = if more > 0 {
+            format!("{} +{more}", names.join(", "))
+        } else {
+            names.join(", ")
+        };
+        let room = width.saturating_sub(4 + BLOCK_W + 2 + action.title.chars().count() + 3);
+        out.push_str(&format!(
+            "    {}  {}  {}\n",
+            severity_mark(action.severity, color),
+            bold(color, &action.title),
+            dim(color, &clip(&who, room))
+        ));
+    }
+    let more = overview.actions.len().saturating_sub(LAUNCH_STEPS);
+    if more > 0 {
+        out.push_str(&format!(
+            "    {}  {}\n",
+            " ".repeat(BLOCK_W),
+            dim(color, &format!("and {more} more in the dashboard"))
+        ));
     }
     out.push('\n');
 
-    // What was found, and where: each folder with its counts and its repos
-    // by name, at-risk ones first and marked.
-    out.push_str(&section(
-        "found",
-        &format!(
-            "{} in {}",
-            plural(overview.repos.len(), "repository", "repositories"),
-            plural(groups.len(), "folder", "folders")
-        ),
-        color,
+    // ── Repositories ─────────────────────────────────────────────────────
+    out.push_str(&bar(
+        &format!("  5  \u{25a4} Repositories  {total}"),
+        &format!("in {}  ", plural(groups.len(), "folder", "folders")),
+        "44;78;74",
+        "110;196;184",
     ));
-    for group in &groups {
-        let mut counts = vec![plural(group.repos.len(), "repository", "repositories")];
-        if group.nested > 0 {
-            counts.push(format!("{} inside another repository", group.nested));
+    use cohors_core::Severity as S;
+    let mark = |sev: S| match sev {
+        S::Risk => sgr(
+            color,
+            "1;38;2;214;96;84",
+            if color { "\u{25b2}" } else { "!" },
+        ),
+        S::Warn => sgr(
+            color,
+            "1;38;2;214;158;72",
+            if color { "\u{25c6}" } else { "*" },
+        ),
+        S::Notice => sgr(
+            color,
+            "38;2;110;150;200",
+            if color { "\u{25cf}" } else { "o" },
+        ),
+        _ => dim(color, if color { "\u{b7}" } else { "." }),
+    };
+    // The tree's pieces: a branch, the last branch, the trunk, and the rail
+    // that carries the trunk across the columns of clean repositories.
+    let (t_mid, t_end, t_bar, t_h, t_tee, t_turn) = if color {
+        (
+            "\u{251c}\u{2500} ",
+            "\u{2570}\u{2500} ",
+            "\u{2502}",
+            "\u{2500}",
+            "\u{252c}",
+            "\u{256e}",
+        )
+    } else {
+        ("|- ", "`- ", "|", "-", "+", "+")
+    };
+    // One name column for the whole section, so every folder's rows line up.
+    let nw = overview
+        .repos
+        .iter()
+        .filter(|r| !r.reasons.is_empty())
+        .map(|r| r.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(8);
+    for (n, g) in groups.iter().enumerate() {
+        if n > 0 {
+            out.push('\n');
         }
-        out.push_str(&format!(
-            "    {}  {}\n",
-            bold(color, &group.label),
-            dim(color, &counts.join(" · "))
+        let busy: Vec<&&cohors_core::RepoLine> =
+            g.repos.iter().filter(|r| !r.reasons.is_empty()).collect();
+        let calm: Vec<&&cohors_core::RepoLine> =
+            g.repos.iter().filter(|r| r.reasons.is_empty()).collect();
+        let all = g.repos.len();
+        let mut state = if calm.len() == all {
+            format!("all {all} clean")
+        } else {
+            format!("{} of {all} clean", calm.len())
+        };
+        if g.nested > 0 {
+            state.push_str(&format!(", {} inside another repository", g.nested));
+        }
+        out.push_str(&bar(
+            &format!("     {}  {all}", folders[n]),
+            &format!("{state}  "),
+            "58;34;54",
+            "243;230;239",
         ));
-        out.push_str(&found_rows(&group.repos, width, color));
+        let bw = busy
+            .iter()
+            .map(|r| r.branch.chars().count())
+            .max()
+            .unwrap_or(0);
+        for (i, r) in busy.iter().enumerate() {
+            let room = width.saturating_sub(6 + 3 + 2 + nw + 2 + bw + 2);
+            let branch = if i + 1 == busy.len() && calm.is_empty() {
+                t_end
+            } else {
+                t_mid
+            };
+            out.push_str(&format!(
+                "      {}{} {}  {}  {}\n",
+                dim(color, branch),
+                mark(r.severity),
+                bold(color, &format!("{:<nw$}", crate::ui::text::safe(&r.name))),
+                dim(color, &format!("{:<bw$}", crate::ui::text::safe(&r.branch))),
+                clip(&crate::ui::text::safe(&r.reasons.join(", ")), room)
+            ));
+        }
+        if calm.is_empty() {
+            continue;
+        }
+        // The clean ones, each with its tick, in three columns (two on a
+        // narrow terminal), read down each column like any list. A very
+        // large folder shows its first rows and counts the rest.
+        let cols = if width >= 96 { 3 } else { 2 };
+        let cell = width.saturating_sub(6) / cols;
+        let full_rows = calm.len().div_ceil(cols);
+        let rows = full_rows.min(LAUNCH_CLEAN_ROWS);
+        let shown = calm.len().min(rows * cols);
+        let used = shown.div_ceil(rows);
+        let name_w = cell.saturating_sub(3 + 2 + 2);
+        if !busy.is_empty() {
+            out.push_str(&format!("      {}\n", dim(color, t_bar)));
+        }
+        if used > 1 {
+            // The trunk runs across the top of the columns and drops a
+            // branch at each: a tee over the middle ones, a turn over the last.
+            let mut rail: String = t_mid.chars().take(1).collect();
+            for col in 1..used {
+                rail.push_str(&t_h.repeat(cell - 1));
+                rail.push_str(if col + 1 == used { t_turn } else { t_tee });
+            }
+            out.push_str(&format!("      {}\n", dim(color, &rail)));
+        }
+        for row in 0..rows {
+            let mut line = String::from("      ");
+            for col in 0..cols {
+                let at = col * rows + row;
+                if at >= shown {
+                    continue;
+                }
+                let name = clip(&crate::ui::text::safe(&calm[at].name), name_w);
+                let last = row + 1 == rows || at + 1 >= shown;
+                line.push_str(&dim(color, if last { t_end } else { t_mid }));
+                line.push_str(&format!(
+                    "{tick} {name}{}",
+                    " ".repeat(cell.saturating_sub(3 + 2 + name.chars().count()))
+                ));
+            }
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        if shown < calm.len() {
+            out.push_str(&format!(
+                "         {}\n",
+                dim(
+                    color,
+                    &format!("and {} more clean in the dashboard", calm.len() - shown)
+                )
+            ));
+        }
     }
     if first_run && roots.len() > 1 {
+        out.push('\n');
         out.push_str(&guide_row(
             "cohors --root <dir>",
             "next time, to show just one of these folders",
             0,
             color,
         ));
+    }
+
+    if color {
+        // Everything under the header sits on the dashboard's panel colour,
+        // each line filled to the full width. The title bars keep their own
+        // colour, and an empty line stays bare terminal: the gap that makes
+        // each part, and each folder, a window of its own.
+        let head_end = out.find("\n\n").map(|i| i + 2).unwrap_or(0);
+        let (head, body) = out.split_at(head_end);
+        let mut painted = String::from(head);
+        for line in body.lines() {
+            if line.starts_with(BAR_OPEN) {
+                painted.push_str(line);
+            } else if !line.trim().is_empty() {
+                painted.push_str(&format!(
+                    "{PANEL}{}{}\x1b[0m",
+                    line.replace("\x1b[0m", &format!("\x1b[0m{PANEL}")),
+                    " ".repeat(width.saturating_sub(shown_columns(line)))
+                ));
+            }
+            painted.push('\n');
+        }
+        out = painted;
     }
     out.push('\n');
 
@@ -2639,11 +2901,45 @@ fn launch_screen(
     } else if let Some(tip) = tip {
         out.push_str(&tip_line(tip, width, color));
     }
-    out.push_str(&key_bar(
-        &[("enter", "open the dashboard"), ("q", "quit")],
-        color,
-    ));
+    out.push_str(&launch_action(color, true));
     out
+}
+
+/// How a title bar on the launch screen starts: bold, then its text colour.
+const BAR_OPEN: &str = "\x1b[1;38;2;";
+
+/// The dashboard's panel colour, as a background.
+const PANEL: &str = "\x1b[48;2;40;40;42m";
+
+/// The most rows of clean repositories one folder shows on the launch screen
+/// (three columns of them); the rest are counted.
+const LAUNCH_CLEAN_ROWS: usize = 8;
+
+/// Visible columns of `text`, ignoring ANSI colour sequences.
+fn shown_columns(text: &str) -> usize {
+    let (mut n, mut esc) = (0usize, false);
+    for c in text.chars() {
+        match (esc, c) {
+            (false, '\x1b') => esc = true,
+            (true, 'm') => esc = false,
+            (true, _) => {}
+            (false, _) => n += 1,
+        }
+    }
+    n
+}
+
+/// The launch screen's one action: opening the dashboard, with `q` to leave,
+/// as the look's action band ([`look::action_band`]). It is the last thing on
+/// the screen and the brightest, so it is where the eye ends up;
+/// [`prompt_launch`] redraws it `lit` and unlit in turn while it waits, so it
+/// pulses. Without colour, or on a terminal too narrow for the buttons, it is
+/// the plain key bar.
+fn launch_action(color: bool, lit: bool) -> String {
+    if color && let Some(band) = look::action_band("Open the dashboard", &LAUNCH_KEYS, lit) {
+        return band;
+    }
+    key_bar(&[("enter", "open the dashboard"), ("q", "quit")], color)
 }
 
 /// The start screen's tip: `Tip: Open your fleet in the browser  cohors web`,
@@ -2750,101 +3046,6 @@ fn found_groups<'a>(
     groups
 }
 
-/// A folder's repositories in labelled rows, the worst first, so what each
-/// name means is said in words and not only in colour:
-///
-/// ```text
-///       at risk      7   cohors  hybrid-flow  personal-website  +4 more
-///       to look at  20   bill-splitter  code-archive  cutroom  +17 more
-///       clean        2   alpha  gamma
-/// ```
-///
-/// A row with nobody in it is left out. Each row takes at most two lines of
-/// names; the rest are counted (`+4 more`), and all of them are in the
-/// dashboard.
-fn found_rows(repos: &[&cohors_core::RepoLine], width: usize, color: bool) -> String {
-    const INDENT: usize = 6;
-    /// `to look at` is the longest label.
-    const LABEL: usize = 10;
-    const MAX_LINES: usize = 2;
-    let lead = LABEL + 1 + 3 + 3; // label, space, count, gap
-    let room = width.saturating_sub(INDENT + lead).max(20);
-    type Pick = fn(&cohors_core::RepoLine) -> bool;
-    let rows: [(&str, Pick); 3] = [
-        ("at risk", |r| r.at_risk),
-        ("to look at", |r| !r.at_risk && !r.reasons.is_empty()),
-        ("clean", |r| !r.at_risk && r.reasons.is_empty()),
-    ];
-    let mut out = String::new();
-    for (label, pick) in rows {
-        let members: Vec<String> = repos
-            .iter()
-            .filter(|r| pick(r))
-            .map(|r| crate::ui::text::safe(&r.name))
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
-        // The label in the row's colour: at risk in the risk red, clean dim.
-        let painted_label = match label {
-            "at risk" => sgr(color, "1;38;2;214;96;84", &format!("{label:<LABEL$}")),
-            "clean" => dim(color, &format!("{label:<LABEL$}")),
-            _ => bold(color, &format!("{label:<LABEL$}")),
-        };
-        let paint = |name: &str| match label {
-            "at risk" => sgr(color, "38;2;214;96;84", name),
-            "clean" => dim(color, name),
-            _ => name.to_string(),
-        };
-        // Lay the names out in up to MAX_LINES lines of `room` columns,
-        // keeping room on the last for `+N more` when some are left over.
-        let mut lines: Vec<(String, usize)> = vec![(String::new(), 0)];
-        let mut shown = 0;
-        for (i, name) in members.iter().enumerate() {
-            let w = name.chars().count();
-            let left_after = members.len() - i - 1;
-            let reserve = if left_after > 0 && lines.len() == MAX_LINES {
-                format!("  +{left_after} more").len()
-            } else {
-                0
-            };
-            let (_, used) = lines.last().unwrap();
-            let gap = if *used == 0 { 0 } else { 2 };
-            if *used + gap + w + reserve > room {
-                if lines.len() == MAX_LINES || *used == 0 {
-                    break;
-                }
-                lines.push((String::new(), 0));
-            }
-            let (line, used) = lines.last_mut().unwrap();
-            if *used > 0 {
-                line.push_str("  ");
-                *used += 2;
-            }
-            line.push_str(&paint(name));
-            *used += w;
-            shown += 1;
-        }
-        let left = members.len() - shown;
-        if left > 0 {
-            let (line, _) = lines.last_mut().unwrap();
-            line.push_str(&dim(color, &format!("  +{left} more")));
-        }
-        for (n, (line, _)) in lines.iter().enumerate() {
-            let head = if n == 0 {
-                format!(
-                    "{painted_label} {}   ",
-                    dim(color, &format!("{:>3}", members.len()))
-                )
-            } else {
-                " ".repeat(lead)
-            };
-            out.push_str(&format!("{}{head}{line}\n", " ".repeat(INDENT)));
-        }
-    }
-    out
-}
-
 /// The repositories a command is about to act on, one per line with its
 /// path; for a commit, each with the files that would go in.
 fn print_targets(targets: &[&cohors_core::RepoSnapshot], action: Option<&CliAction>, color: bool) {
@@ -2893,15 +3094,54 @@ fn capitalize(word: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Read a key for the launch prompt: Enter / `y` launches, `q` / `Esc` /
-/// `Ctrl-C` quits, and any other key is ignored (keep waiting). Raw mode so a
-/// lone keypress is enough — no Enter required for the `q`/`y` shortcuts.
-fn prompt_launch() -> Result<bool> {
-    use ratatui::crossterm::event::{self, Event, KeyCode, KeyModifiers};
-    use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+/// The launch screen's two buttons, in the order they are drawn.
+const LAUNCH_KEYS: [(&str, &str); 2] = [("enter", "open"), ("q", "quit")];
 
+/// Wait for the launch prompt's answer: Enter / `y` or a click on the open
+/// button launches; `q` / `Esc` / `Ctrl-C` or a click on quit leaves; anything
+/// else is ignored. Raw mode, so one keypress is enough.
+///
+/// In colour the action band pulses while it waits (its rows, just above the
+/// cursor, are redrawn lit and unlit in turn) and takes the mouse, so its
+/// buttons can be clicked. A plain terminal gets a line that holds still and
+/// keys only.
+fn prompt_launch() -> Result<bool> {
+    use ratatui::crossterm::event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyModifiers, MouseButton,
+        MouseEventKind,
+    };
+    use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+    use std::io::Write;
+
+    let band = wants_color(std::io::stdout().is_terminal())
+        && look::action_band("Open the dashboard", &LAUNCH_KEYS, true).is_some();
     enable_raw_mode().context("entering raw mode for the launch prompt")?;
+    // The band's three rows end on the line above the cursor.
+    let below = ratatui::crossterm::cursor::position()
+        .map(|(_, row)| row)
+        .ok();
+    if band {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), EnableMouseCapture);
+    }
+    let mut lit = true;
     let launch = loop {
+        if band {
+            match event::poll(std::time::Duration::from_millis(650)) {
+                Ok(true) => {}
+                Ok(false) => {
+                    lit = !lit;
+                    // Back up over the band's rows and draw each again.
+                    let drawn = launch_action(true, lit);
+                    print!("\x1b[{}A", drawn.lines().count());
+                    for line in drawn.lines() {
+                        print!("\r\x1b[2K{line}\r\n");
+                    }
+                    let _ = std::io::stdout().flush();
+                    continue;
+                }
+                Err(_) => break false,
+            }
+        }
         match event::read() {
             Ok(Event::Key(k)) => match k.code {
                 KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => break true,
@@ -2909,10 +3149,24 @@ fn prompt_launch() -> Result<bool> {
                 KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break false,
                 _ => continue,
             },
+            Ok(Event::Mouse(m)) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                let on_band = below.is_some_and(|row| m.row < row && m.row + 3 >= row);
+                if !on_band {
+                    continue;
+                }
+                match look::band_button_at("Open the dashboard", &LAUNCH_KEYS, m.column as usize) {
+                    Some(0) => break true,
+                    Some(_) => break false,
+                    None => continue,
+                }
+            }
             Ok(_) => continue,
             Err(_) => break false,
         }
     };
+    if band {
+        let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+    }
     let _ = disable_raw_mode();
     println!(); // land the cursor on a fresh line before the TUI / shell prompt
     Ok(launch)
@@ -3569,7 +3823,12 @@ mod tests {
         assert!(w.contains("in ~/code")); // where it looked
         // What was found there: the count, and the repos by name.
         assert!(
-            w.contains("Found") && w.contains(&format!("{} repositories", o.repos.len())),
+            w.contains(&format!("Repositories  {}", o.repos.len())),
+            "{w}"
+        );
+        // Why cohors is installed is said first: what it checked for.
+        assert!(
+            w.contains("Checked") && w.find("Checked") < w.find("Do next"),
             "{w}"
         );
         assert!(o.repos.iter().take(3).all(|r| w.contains(&r.name)), "{w}");
@@ -3723,8 +3982,8 @@ mod tests {
         ];
         let w = launch_screen(&o, &roots, true, None, None, false);
         // Only folders where something was found are listed, with counts.
-        assert!(w.contains("Found"), "{w}");
-        assert!(w.contains("~/code") && w.contains("repositories"), "{w}");
+        assert!(w.contains("Repositories"), "{w}");
+        assert!(w.contains("~/code") && w.contains("folders"), "{w}");
         assert!(w.contains("cohors --root <dir>")); // the scoped alternative
         assert!(w.contains("enter") && w.contains("open the dashboard"));
     }
@@ -3746,16 +4005,21 @@ mod tests {
             ("~/work".to_string(), "~/work".to_string()),
         ];
         let w = launch_screen(&o, &roots, false, None, None, false);
-        assert!(w.contains("in 2 folders: ~/code, ~/work"), "{w}");
+        assert!(w.contains("in ~/code, ~/work"), "{w}");
         assert!(
-            w.contains("2 repositories") && w.contains("1 inside another repository"),
+            w.contains("in 2 folders") && w.contains("1 inside another repository"),
             "{w}"
         );
         assert!(w.contains(&a) && w.contains(&b), "{w}");
-        // At-risk repos are listed on a row that says so in words.
+        // A repo that needs something has a line of its own, on a branch of
+        // its folder's tree, saying why in words.
         let risky = o.repos.iter().find(|r| r.at_risk).expect("demo has risk");
-        let row = w.lines().find(|l| l.contains(&risky.name)).unwrap();
-        assert!(row.trim_start().starts_with("at risk"), "{row}");
+        assert!(
+            w.lines().any(|l| l.trim_start().starts_with("|- ")
+                && l.contains(&risky.name)
+                && l.contains(&risky.reasons[0])),
+            "{w}"
+        );
         // A step names its repos.
         let step = &o.actions[0];
         let first = o.repos.iter().find(|r| r.id == step.repos[0]).unwrap();

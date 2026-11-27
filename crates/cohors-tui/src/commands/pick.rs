@@ -81,6 +81,18 @@ impl Picker {
         Step::Stay
     }
 
+    /// How many rows the list has.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Put the cursor on row `row` (a click on it); past the end is ignored.
+    pub fn go_to(&mut self, row: usize) {
+        if row < self.rows.len() {
+            self.cursor = row;
+        }
+    }
+
     /// The labels that are ticked, in list order.
     pub fn chosen(&self) -> Vec<String> {
         self.rows
@@ -184,32 +196,50 @@ impl Picker {
 }
 
 /// Puts the terminal back to normal when dropped, so no way out of [`run`]
-/// (an error, a panic) leaves the shell in raw mode.
+/// (an error, a panic) leaves the shell in raw mode or holding the mouse.
 struct Raw;
 
 impl Drop for Raw {
     fn drop(&mut self) {
+        let _ = ratatui::crossterm::execute!(
+            std::io::stdout(),
+            ratatui::crossterm::event::DisableMouseCapture
+        );
         let _ = ratatui::crossterm::terminal::disable_raw_mode();
     }
 }
 
+/// The list's buttons, in the order they are drawn under it.
+pub const KEYS: [(&str, &str); 6] = [
+    ("\u{2191}\u{2193}", "move"),
+    ("space", "tick"),
+    ("a", "all"),
+    ("n", "none"),
+    ("enter", "save"),
+    ("q", "cancel"),
+];
+
 /// Show the list and let the user tick rows. `Some(labels)` when they confirm,
 /// `None` when they leave with q, Esc or Ctrl-C. `heading` is drawn over the
-/// list and `footer` (the key bar) under it; both are cleared with it.
-pub fn run(
-    picker: &mut Picker,
-    color: bool,
-    heading: &str,
-    footer: &str,
-) -> Result<Option<Vec<String>>> {
+/// list and the key bar under it; both are cleared with it.
+///
+/// The mouse works too: a click on a row ticks or unticks it, and a click on
+/// one of the key bar's buttons does what that key does.
+pub fn run(picker: &mut Picker, color: bool, heading: &str) -> Result<Option<Vec<String>>> {
     use ratatui::crossterm::cursor::MoveUp;
-    use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use ratatui::crossterm::event::{
+        self, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton,
+        MouseEventKind,
+    };
     use ratatui::crossterm::terminal::{Clear, ClearType, enable_raw_mode};
     use ratatui::crossterm::{execute, queue};
 
     let mut out = std::io::stdout();
     enable_raw_mode().context("entering raw mode for the folder list")?;
     let _raw = Raw;
+    let _ = execute!(out, EnableMouseCapture);
+    let footer = format!("\n{}", super::key_bar(&KEYS, color));
+    let above = heading.lines().count();
     let mut drawn = 0u16;
     let step = loop {
         if drawn > 0 {
@@ -224,6 +254,10 @@ pub fn run(
         }
         out.flush()?;
         drawn = lines.len() as u16;
+        // Where the block starts on screen, to place a click in it.
+        let top = ratatui::crossterm::cursor::position()
+            .ok()
+            .map(|(_, row)| row.saturating_sub(drawn));
 
         let key = match event::read().context("reading a key")? {
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
@@ -237,6 +271,28 @@ pub fn run(
                 KeyCode::Char('q') | KeyCode::Esc => Key::Cancel,
                 _ => Key::Other,
             },
+            Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                let line = top.and_then(|top| m.row.checked_sub(top)).map(usize::from);
+                match line {
+                    // A row of the list: go there and tick or untick it.
+                    Some(line) if line >= above && line < above + picker.len() => {
+                        picker.go_to(line - above);
+                        Key::Toggle
+                    }
+                    // The key bar's three rows are the last of the block.
+                    Some(line) if line + 3 >= usize::from(drawn) && line < usize::from(drawn) => {
+                        match super::look::band_button_at("", &KEYS, usize::from(m.column)) {
+                            Some(1) => Key::Toggle,
+                            Some(2) => Key::All,
+                            Some(3) => Key::Nothing,
+                            Some(4) => Key::Confirm,
+                            Some(5) => Key::Cancel,
+                            _ => Key::Other,
+                        }
+                    }
+                    _ => Key::Other,
+                }
+            }
             _ => Key::Other,
         };
         match picker.key(key) {
@@ -283,6 +339,19 @@ mod tests {
         p.key(Key::Up);
         p.key(Key::Toggle);
         assert_eq!(p.chosen(), ["~/work/clients"]);
+    }
+
+    #[test]
+    fn a_click_on_a_row_goes_there_and_ticks_it() {
+        let mut p = list();
+        p.go_to(1);
+        p.key(Key::Toggle);
+        assert_eq!(p.chosen(), ["~/code"]);
+        // A click below the list changes nothing.
+        p.go_to(9);
+        p.key(Key::Toggle);
+        assert_eq!(p.chosen(), ["~/code", "~/work/clients"]);
+        assert_eq!(p.len(), 2);
     }
 
     #[test]

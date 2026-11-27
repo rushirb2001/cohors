@@ -8,19 +8,33 @@ expression: screen
   in ~/code
   ------------------------------------------------------------------------------
 
-  -- Do next ---------------------------------------------- most urgent first --
+  -- ✓ Checked ------------------- every repository, for work that could be lost
+      14 commits not pushed                26 files not committed
+      2 worktrees holding work             3 repositories behind
+      3 stashes                            + all fetched recently
+
+  -- 1  ▶ Do next -------------------------------------------- most urgent first
     [RISK]  Check 1 repository that could not be read  legacy-billing
     [RISK]  Push 4 commits from 3 repositories  payments, design-system, analy…
-    [RISK]  Back up 6 commits and 3 uncommitted files sitting in 2 worktrees
+    [RISK]  Back up 6 commits and 3 uncommitted files sitting in 2 worktrees  …
     [WARN]  Reconcile 1 diverged branch  mobile-app
             and 2 more in the dashboard
 
-  -- Found -------------------------------------- 12 repositories in 1 folder --
-    ~/code  12 repositories
-      at risk      6   analytics  legacy-billing  web-app  design-system
-                       mobile-app  payments
-      to look at   4   cli-tools  data-pipeline  experiments  infra
-      clean        2   auth-service  marketing-site
+  -- 5  ▤ Repositories  12 ----------------------------------------- in 1 folder
+  -- ~/code  12 -------------------------------------------------- 2 of 12 clean
+      |- ! analytics       main                 1 commit not pushed, older than…
+      |- ! legacy-billing  (no commits)         could not be read
+      |- ! web-app         feat/checkout        6 commits not pushed in 2 workt…
+      |- * design-system   main                 1 commit not pushed, 1 stash
+      |- * mobile-app      release/2.0          diverged, 4 ahead and 1 behind,…
+      |- * payments        main                 2 commits not pushed, 3 uncommi…
+      |- o cli-tools       main                 1 uncommitted file
+      |- o data-pipeline   main                 3 commits behind
+      |- o experiments     @9f8e7d6 (detached)  7 uncommitted files, detached H…
+      |- o infra           @a1b2c3d (detached)  4 uncommitted files, detached H…
+      |
+      |------------------------------------+
+      `- + auth-service                    `- + marketing-site
 
   ------------------------------------------------------------------------------
   [enter] open the dashboard    [q] quit
