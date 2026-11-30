@@ -1638,24 +1638,43 @@ fn cap_output(s: String) -> String {
 /// ahead/behind, and report back. Rows stream in as each repo finishes.
 fn spawn_action(tx: Sender<BgMsg>, kind: ActionKind, id: RepoId, path: Utf8PathBuf, name: String) {
     cohors_actions::spawn_bounded(move || {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        // Push and commit reach the repo's linked worktrees too, read fresh
+        // so an agent's latest work is what is acted on.
+        let worktrees = || {
+            cohors_fleet::snapshot_repo(
+                &RepoRef {
+                    id: id.clone(),
+                    path: Some(path.clone()),
+                },
+                now,
+            )
+            .worktrees
+        };
         let outcome = match kind {
             ActionKind::Fetch => action::fetch(&path, &name),
             ActionKind::Pull => action::pull_ff(&path, &name),
-            ActionKind::Push => action::push(&path, &name),
+            ActionKind::Push => action::push_repo(&path, &name, &worktrees()),
             ActionKind::PushBranch {
                 branch,
                 set_upstream,
             } => action::push_branch(&path, &name, &branch, set_upstream),
             ActionKind::Stash => action::stash_push(&path, &name),
-            ActionKind::Commit(message) => action::commit(&path, &name, &message),
+            ActionKind::Commit(message) => action::commit_repo(
+                &path,
+                &name,
+                &message,
+                cohors_actions::CommitOptions::default(),
+                &worktrees(),
+                now,
+            ),
         };
         let message = match outcome {
             Ok(m) | Err(m) => m,
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         let snapshot = Some(Box::new(cohors_fleet::snapshot_repo(
             &RepoRef {
                 id: id.clone(),

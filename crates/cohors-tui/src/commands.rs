@@ -654,7 +654,9 @@ fn action_command(action: &cohors_core::NextAction) -> &'static str {
         K::Commit => "cohors scan --select dirty",
         K::Fetch => "cohors fetch --select stale-fetch",
         K::StartTask => "cohors launchpad",
-        K::Worktrees => "cohors scan --select worktree-work",
+        // Push reaches the worktrees themselves; their uncommitted files are
+        // committed with `cohors commit`, which needs a message.
+        K::Worktrees => "cohors push --select worktree-work",
     }
 }
 
@@ -1778,6 +1780,9 @@ pub fn run_action(
         }
         let path = s.path.clone().unwrap_or_default();
         let (name, id) = (s.name.clone(), s.id.0.clone());
+        // Push and commit reach the repo's linked worktrees too.
+        let worktrees = s.worktrees.clone();
+        let now = now_secs();
         let action = action.clone();
         let tx = tx.clone();
         started += 1;
@@ -1785,13 +1790,15 @@ pub fn run_action(
             let result = match &action {
                 CliAction::Fetch => crate::action::fetch(&path, &name),
                 CliAction::Pull => crate::action::pull_ff(&path, &name),
-                CliAction::Push => crate::action::push(&path, &name),
+                CliAction::Push => cohors_actions::push_repo(&path, &name, &worktrees),
                 // Guarded above: a commit with no message never gets here.
-                CliAction::Commit(message, opts) => cohors_actions::commit_with(
+                CliAction::Commit(message, opts) => cohors_actions::commit_repo(
                     &path,
                     &name,
                     message.as_deref().unwrap_or_default(),
                     *opts,
+                    &worktrees,
+                    now,
                 ),
                 CliAction::Stash => crate::action::stash_push(&path, &name),
             };

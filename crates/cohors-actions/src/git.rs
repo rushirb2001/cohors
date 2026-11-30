@@ -121,7 +121,15 @@ fn rejected_as_behind(stderr: &[u8]) -> bool {
 pub fn push(path: &Utf8Path, name: &str) -> Result<String, String> {
     let out = run_git(path, &["push"])?;
     if out.status.success() {
-        Ok(format!("pushed {name}"))
+        // git succeeds when there was nothing to send, and says so on stderr.
+        if String::from_utf8_lossy(&out.stderr)
+            .to_lowercase()
+            .contains("everything up-to-date")
+        {
+            Ok(format!("{name}: nothing to push"))
+        } else {
+            Ok(format!("pushed {name}"))
+        }
     } else {
         // Match against *all* of stderr, never its first line: a push always
         // opens with `To <remote-url>`, and the reason comes after it.
@@ -252,6 +260,19 @@ pub fn commit_with(
     message: &str,
     opts: CommitOptions,
 ) -> Result<String, String> {
+    commit_inner(path, name, message, opts, &[])
+}
+
+/// [`commit_with`], where `own` are the repo's own linked worktrees, folders
+/// that are left out like any other checkout but not mentioned, since the
+/// caller commits them in their own right.
+fn commit_inner(
+    path: &Utf8Path,
+    name: &str,
+    message: &str,
+    opts: CommitOptions,
+    own: &[String],
+) -> Result<String, String> {
     if message.trim().is_empty() {
         return Err(format!("commit {name}: the message is empty"));
     }
@@ -271,15 +292,30 @@ pub fn commit_with(
             ));
         }
     }
+    // A folder with its own `.git` inside the checkout (an agent's worktree
+    // under `.claude/worktrees/`, a cloned repo) is another checkout. `git add
+    // -A` would record it as a gitlink, a pointer the next clone cannot follow,
+    // and its files would stay uncommitted: it is left out, and said so.
+    let mut left_out = Vec::new();
     if !opts.staged_only {
-        let add = run_git(path, &["add", "-A"])?;
+        left_out = nested_checkouts(path, &paths_to_commit(path, false)?);
+        let mut args: Vec<String> = ["add", "-A", "--", "."].map(String::from).to_vec();
+        args.extend(left_out.iter().map(|p| format!(":(exclude){p}")));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let add = run_git(path, &args)?;
         if !add.status.success() {
             return Err(format!("commit {name}: {}", telling_line(&add.stderr)));
         }
     }
+    let told: Vec<&String> = left_out.iter().filter(|p| !own.contains(p)).collect();
+    let note = match told.as_slice() {
+        [] => String::new(),
+        [one] => format!(" (left out {one}, a separate checkout)"),
+        more => format!(" (left out {} separate checkouts)", more.len()),
+    };
     let out = run_git(path, &["commit", "-m", message])?;
     if out.status.success() {
-        return Ok(format!("committed {name}"));
+        return Ok(format!("committed {name}{note}"));
     }
     // `git commit` exits non-zero when there's nothing staged; it writes that to
     // stdout, not stderr. Treat an empty index as a benign no-op.
@@ -289,11 +325,121 @@ pub fn commit_with(
         String::from_utf8_lossy(&out.stderr)
     )
     .to_lowercase();
-    if combined.contains("nothing to commit") || combined.contains("no changes added") {
-        Ok(format!("{name}: nothing to commit"))
+    // ("nothing added to commit" is git's wording when only untracked files
+    // are left, such as another checkout that was left out.)
+    if combined.contains("nothing to commit")
+        || combined.contains("no changes added")
+        || combined.contains("nothing added to commit")
+    {
+        Ok(format!("{name}: nothing to commit{note}"))
     } else {
         Err(format!("commit {name}: {}", telling_line(&out.stderr)))
     }
+}
+
+/// Of `paths` (as [`paths_to_commit`] lists them), the folders that are
+/// checkouts of their own: they hold a `.git` file or folder. Listed without
+/// a trailing slash, as git's pathspecs want them.
+pub fn nested_checkouts(path: &Utf8Path, paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.trim_end_matches('/'))
+        .filter(|p| !p.is_empty() && path.join(p).join(".git").exists())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A worktree whose files changed this recently may have an agent working in
+/// it: a commit there is left for later rather than made under its feet.
+pub const ACTIVE_WORKTREE_SECS: i64 = 10 * 60;
+
+/// Join the parts of a repo-level action into one result: an error when any
+/// part failed (every part still listed), else the parts that did something,
+/// or `nothing` when none did.
+fn combine(parts: Vec<Result<String, String>>, nothing: String) -> Result<String, String> {
+    let failed = parts.iter().any(Result::is_err);
+    let said: Vec<String> = parts
+        .into_iter()
+        .map(|p| match p {
+            Ok(m) | Err(m) => m,
+        })
+        .filter(|m| !m.ends_with(": nothing to push") && !m.ends_with(": nothing to commit"))
+        .collect();
+    match (failed, said.is_empty()) {
+        (true, _) => Err(said.join("; ")),
+        (false, true) => Ok(nothing),
+        (false, false) => Ok(said.join("; ")),
+    }
+}
+
+/// Push a repository: its main checkout's branch ([`push`]), and the branch of
+/// every linked worktree that holds commits found on no remote, from that
+/// worktree's own folder. A worktree on no branch (detached) cannot be pushed
+/// and is reported. Says what moved, or that nothing needed to.
+pub fn push_repo(
+    path: &Utf8Path,
+    name: &str,
+    worktrees: &[cohors_core::LinkedWorktree],
+) -> Result<String, String> {
+    let mut parts = vec![push(path, name)];
+    for wt in worktrees.iter().filter(|w| !w.missing && w.unpushed > 0) {
+        let label = format!("{name} worktree {}", wt.name);
+        parts.push(match &wt.branch {
+            cohors_core::Branch::Named(_) => push(&wt.path, &label),
+            _ => Err(format!(
+                "{label}: {} on no branch; make a branch there to push {}",
+                plural(wt.unpushed, "commit", "commits"),
+                if wt.unpushed == 1 { "it" } else { "them" }
+            )),
+        });
+    }
+    combine(parts, format!("{name}: nothing to push"))
+}
+
+/// Commit a repository: its main checkout ([`commit_with`], which leaves other
+/// checkouts out), then every linked worktree with uncommitted files, in that
+/// worktree's own folder and on its own branch. A worktree changed in the last
+/// [`ACTIVE_WORKTREE_SECS`] (an agent may be mid-edit) or on no branch is left
+/// alone and reported. `now` is Unix seconds.
+pub fn commit_repo(
+    path: &Utf8Path,
+    name: &str,
+    message: &str,
+    opts: CommitOptions,
+    worktrees: &[cohors_core::LinkedWorktree],
+    now: i64,
+) -> Result<String, String> {
+    let own: Vec<String> = worktrees
+        .iter()
+        .filter_map(|w| w.path.strip_prefix(path).ok())
+        .map(|rel| rel.as_str().to_string())
+        .collect();
+    let main = commit_inner(path, name, message, opts, &own);
+    let mut parts = vec![main];
+    for wt in worktrees
+        .iter()
+        .filter(|w| !w.missing && w.status.is_dirty())
+    {
+        let label = format!("{name} worktree {}", wt.name);
+        let recent = wt.touched.is_some_and(|t| now - t < ACTIVE_WORKTREE_SECS);
+        parts.push(if recent {
+            Ok(format!(
+                "{label}: left alone, its files changed in the last {} minutes",
+                ACTIVE_WORKTREE_SECS / 60
+            ))
+        } else if !matches!(wt.branch, cohors_core::Branch::Named(_)) {
+            Err(format!(
+                "{label}: on no branch; make a branch there to commit"
+            ))
+        } else {
+            commit_with(&wt.path, &label, message, opts)
+        });
+    }
+    combine(parts, format!("{name}: nothing to commit"))
+}
+
+fn plural(n: u32, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Stash the repo's tracked changes (`git stash push`). Untracked files are
@@ -1062,5 +1208,180 @@ mod tests {
             commit(work, "work", "snap again"),
             Ok("work: nothing to commit".to_string())
         );
+    }
+
+    /// A repo the way an agent leaves one: a remote, a main checkout that is
+    /// in sync, and a linked worktree under `.claude/worktrees/agent-a` on its
+    /// own branch, holding one commit that is on no remote and one
+    /// uncommitted file. `.claude/` is not ignored, the case that used to
+    /// commit the worktree into main as a gitlink.
+    struct AgentRepo {
+        _tmp: tempfile::TempDir,
+        bare: camino::Utf8PathBuf,
+        main: camino::Utf8PathBuf,
+        wt: camino::Utf8PathBuf,
+    }
+
+    fn git_in(dir: &Utf8Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.as_str())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn agent_repo() -> AgentRepo {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        let bare = root.join("remote.git");
+        let main = root.join("shop");
+        std::process::Command::new("git")
+            .args(["init", "-q", "--bare", bare.as_str()])
+            .output()
+            .unwrap();
+        std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main", main.as_str()])
+            .output()
+            .unwrap();
+        for (k, v) in [("user.email", "t@example.com"), ("user.name", "Tester")] {
+            git_in(&main, &["config", k, v]);
+        }
+        git_in(&main, &["remote", "add", "origin", bare.as_str()]);
+        std::fs::write(main.join("a.txt"), "1").unwrap();
+        git_in(&main, &["add", "."]);
+        git_in(&main, &["commit", "-q", "-m", "one"]);
+        git_in(&main, &["push", "-q", "-u", "origin", "main"]);
+        let wt = main.join(".claude/worktrees/agent-a");
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "agent/a", wt.as_str()],
+        );
+        std::fs::write(wt.join("b.txt"), "2").unwrap();
+        git_in(&wt, &["add", "."]);
+        git_in(&wt, &["commit", "-q", "-m", "agent work"]);
+        std::fs::write(wt.join("c.txt"), "3").unwrap();
+        AgentRepo {
+            _tmp: tmp,
+            bare,
+            main,
+            wt,
+        }
+    }
+
+    fn linked(
+        wt: &Utf8Path,
+        branch: cohors_core::Branch,
+        unpushed: u32,
+        files: u32,
+        touched: Option<i64>,
+    ) -> cohors_core::LinkedWorktree {
+        cohors_core::LinkedWorktree {
+            name: "agent-a".into(),
+            path: wt.to_path_buf(),
+            branch,
+            status: cohors_core::WorktreeStatus {
+                untracked: files,
+                ..Default::default()
+            },
+            unpushed,
+            unpushed_unique: unpushed,
+            last_commit: None,
+            touched,
+            locked: false,
+            missing: false,
+        }
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn a_push_sends_the_worktree_branch_and_says_so() {
+        let r = agent_repo();
+        let named = cohors_core::Branch::Named("agent/a".into());
+        let res = push_repo(&r.main, "shop", &[linked(&r.wt, named, 1, 1, None)]);
+        // Main was in sync, so only the worktree is named.
+        assert_eq!(
+            res,
+            Ok("published shop worktree agent-a (new branch on origin)".into())
+        );
+        let branches = std::process::Command::new("git")
+            .arg(format!("--git-dir={}", r.bare))
+            .args(["branch", "--list"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&branches.stdout).contains("agent/a"));
+        // Nothing left: said, not "pushed".
+        assert_eq!(
+            push_repo(&r.main, "shop", &[]),
+            Ok("shop: nothing to push".into())
+        );
+    }
+
+    #[test]
+    fn a_worktree_on_no_branch_is_reported_not_pushed() {
+        let r = agent_repo();
+        let detached = cohors_core::Branch::Detached("abc1234".into());
+        let err = push_repo(&r.main, "shop", &[linked(&r.wt, detached, 1, 0, None)]).unwrap_err();
+        assert!(
+            err.contains("worktree agent-a: 1 commit on no branch"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_commit_lands_in_the_worktree_and_never_as_a_gitlink_in_main() {
+        let r = agent_repo();
+        std::fs::write(r.main.join("d.txt"), "4").unwrap();
+        let named = cohors_core::Branch::Named("agent/a".into());
+        let wts = [linked(&r.wt, named, 1, 1, Some(NOW - 3600))];
+        let res = commit_repo(&r.main, "shop", "wip", CommitOptions::default(), &wts, NOW).unwrap();
+        // Main's part does not repeat that the worktree was left out: the next
+        // part commits it.
+        assert_eq!(res, "committed shop; committed shop worktree agent-a");
+        // Main's commit holds d.txt and no pointer to another checkout.
+        let tree = git_in(&r.main, &["ls-tree", "-r", "HEAD"]);
+        assert!(tree.contains("d.txt"), "{tree}");
+        assert!(!tree.contains("160000"), "a gitlink was committed: {tree}");
+        // The agent's file is committed on the agent's branch.
+        assert!(git_in(&r.wt, &["ls-tree", "-r", "--name-only", "agent/a"]).contains("c.txt"));
+        assert_eq!(git_in(&r.wt, &["status", "--porcelain"]), "");
+
+        // Any other checkout inside (a cloned repo) is left out, and said so.
+        let clone = r.main.join("vendor/lib");
+        std::process::Command::new("git")
+            .args(["init", "-q", clone.as_str()])
+            .output()
+            .unwrap();
+        std::fs::write(clone.join("x.txt"), "x").unwrap();
+        std::fs::write(r.main.join("e.txt"), "5").unwrap();
+        let named = cohors_core::Branch::Named("agent/a".into());
+        let clean = [linked(&r.wt, named, 0, 0, None)];
+        let res = commit_repo(
+            &r.main,
+            "shop",
+            "more",
+            CommitOptions::default(),
+            &clean,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            res,
+            "committed shop (left out vendor/lib, a separate checkout)"
+        );
+        assert!(!git_in(&r.main, &["ls-tree", "-r", "HEAD"]).contains("160000"));
+    }
+
+    #[test]
+    fn a_worktree_changed_minutes_ago_is_left_alone() {
+        let r = agent_repo();
+        let named = cohors_core::Branch::Named("agent/a".into());
+        let wts = [linked(&r.wt, named, 1, 1, Some(NOW - 60))];
+        let res = commit_repo(&r.main, "shop", "wip", CommitOptions::default(), &wts, NOW).unwrap();
+        assert!(res.contains("worktree agent-a: left alone"), "{res}");
+        assert!(git_in(&r.wt, &["status", "--porcelain"]).contains("c.txt"));
     }
 }

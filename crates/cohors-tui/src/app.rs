@@ -1953,8 +1953,17 @@ impl App {
             && !repo.has_error()
             && !self.busy.contains(&repo.id)
         {
-            // The checked-out branch is highlighted first.
-            let cursor = repo.branches.iter().position(|b| b.is_current).unwrap_or(0);
+            // The highlight starts on what needs pushing: the checked-out
+            // branch when it has something to send, else the first branch
+            // that does (an agent's branch, often, while main is in sync),
+            // else the checked-out one.
+            let current = repo.branches.iter().position(|b| b.is_current);
+            let needs = |b: &cohors_core::BranchInfo| b.ahead > 0 || !b.has_upstream;
+            let cursor = current
+                .filter(|&i| needs(&repo.branches[i]))
+                .or_else(|| repo.branches.iter().position(needs))
+                .or(current)
+                .unwrap_or(0);
             self.push_pick = Some(PushPick {
                 id: repo.id.clone(),
                 name: repo.name.clone(),
@@ -3279,6 +3288,49 @@ mod tests {
     fn refresh_key_requests_rescan() {
         let mut app = app_with(&[("a", false)]);
         assert_eq!(app.on_key(key('r')), Cmd::Refresh);
+    }
+
+    #[test]
+    fn the_push_picker_starts_on_the_branch_that_needs_pushing() {
+        let branch =
+            |name: &str, current: bool, ahead: u32, upstream: bool| cohors_core::BranchInfo {
+                name: name.into(),
+                ahead,
+                behind: 0,
+                has_upstream: upstream,
+                is_current: current,
+                last_commit: None,
+            };
+        let opened_on = |branches: Vec<cohors_core::BranchInfo>| {
+            let mut app = app_with(&[("a", false)]);
+            app.repos[0].branches = branches;
+            app.request_remote(BulkVerb::Push);
+            app.push_pick.as_ref().map(|p| p.cursor)
+        };
+        // Main in sync, an agent's branch never pushed: the agent's branch.
+        assert_eq!(
+            opened_on(vec![
+                branch("main", true, 0, true),
+                branch("agent/a", false, 0, false)
+            ]),
+            Some(1)
+        );
+        // Main has commits to send: main, as before.
+        assert_eq!(
+            opened_on(vec![
+                branch("main", true, 2, true),
+                branch("agent/a", false, 0, false)
+            ]),
+            Some(0)
+        );
+        // Nothing to send anywhere: the checked-out branch.
+        assert_eq!(
+            opened_on(vec![
+                branch("feat", false, 0, true),
+                branch("main", true, 0, true)
+            ]),
+            Some(1)
+        );
     }
 
     #[test]

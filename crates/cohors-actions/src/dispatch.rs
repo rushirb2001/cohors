@@ -83,15 +83,28 @@ pub fn dispatch(
                 now,
                 guard_worktree,
                 authorize,
-                |path, name| match verb {
-                    "fetch" => crate::git::fetch(path, name),
-                    "pull" => crate::git::pull_ff(path, name),
-                    "push" => crate::git::push(path, name),
-                    "commit" => {
-                        crate::git::commit(path, name, message.as_deref().expect("commit message"))
+                |s| {
+                    let (path, name) = (
+                        s.path.as_ref().expect("action targets have a path"),
+                        &s.name,
+                    );
+                    match verb {
+                        "fetch" => crate::git::fetch(path, name),
+                        "pull" => crate::git::pull_ff(path, name),
+                        // Push and commit reach the repo's linked worktrees too:
+                        // that is where agents leave work.
+                        "push" => crate::git::push_repo(path, name, &s.worktrees),
+                        "commit" => crate::git::commit_repo(
+                            path,
+                            name,
+                            message.as_deref().expect("commit message"),
+                            crate::git::CommitOptions::default(),
+                            &s.worktrees,
+                            now,
+                        ),
+                        "stash" => crate::git::stash_push(path, name),
+                        other => Err(format!("`{other}` is not a git write action")),
                     }
-                    "stash" => crate::git::stash_push(path, name),
-                    other => Err(format!("`{other}` is not a git write action")),
                 },
             )
         }

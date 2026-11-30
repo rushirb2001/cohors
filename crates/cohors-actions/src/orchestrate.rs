@@ -7,7 +7,6 @@
 //! through `git_action`'s `authorize` closure, so each surface composes its own
 //! gate while the resolve → cap → dry-run → run → audit flow lives here once.
 
-use camino::Utf8Path;
 use cohors_core::{RepoSnapshot, Selector, SortMode, resolve};
 use serde_json::{Value, json};
 
@@ -159,7 +158,7 @@ pub fn git_action(
     now: i64,
     guard_worktree: bool,
     authorize: impl Fn() -> Result<(), String>,
-    op: impl Fn(&Utf8Path, &str) -> Result<String, String> + Sync,
+    op: impl Fn(&RepoSnapshot) -> Result<String, String> + Sync,
 ) -> Result<Value, String> {
     let selector = action_selector(args);
     let targets = resolve_targets(&selector, snaps, now);
@@ -181,8 +180,7 @@ pub fn git_action(
         if guard_worktree && let Some(reason) = worktree_block(s) {
             return json!({ "repo": s.id.0, "ok": false, "skipped": true, "message": reason });
         }
-        let path = s.path.as_ref().expect("action targets have a path");
-        match op(path, &s.name) {
+        match op(s) {
             Ok(message) => json!({ "repo": s.id.0, "ok": true, "message": message }),
             Err(message) => json!({ "repo": s.id.0, "ok": false, "message": message }),
         }

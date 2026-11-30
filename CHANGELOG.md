@@ -31,6 +31,27 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.8] — 2026-11-30
+
+### Fixed
+
+- Push and commit now reach the work agents leave in linked worktrees, on
+  every surface (the dashboard, `cohors push` and `cohors commit`, the MCP
+  server, the browser). Push sends each worktree's branch from its own folder
+  (publishing it when it is new); commit commits a worktree's files in that
+  worktree, on its branch. A worktree changed in the last ten minutes, where
+  an agent may still be at work, is left alone and said so, and one on no
+  branch is reported rather than pushed.
+- A commit no longer records another checkout inside the repository (an
+  agent's worktree under `.claude/worktrees/`, a cloned repo) as a gitlink in
+  the main branch: it is left out, and the result says which.
+- Push says "nothing to push" when there was nothing to send, instead of
+  "pushed".
+- The dashboard's "push which branch?" picker starts on the branch that has
+  something to send, so an agent's branch is pushed with P then Enter.
+- The "Back up … in worktrees" step points at `cohors push --select
+  worktree-work`, which backs them up, not at a listing.
+
 ## [0.9.7] — 2026-11-30
 
 ### Added
