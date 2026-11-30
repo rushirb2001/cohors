@@ -304,6 +304,161 @@ pub fn run(picker: &mut Picker, color: bool, heading: &str) -> Result<Option<Vec
     Ok((step == Step::Done).then(|| picker.chosen()))
 }
 
+/// The buttons on the full-screen list's band: every key that does something
+/// a click can do too (moving is left to the arrows, or a click on a row).
+pub const BAND_KEYS: [(&str, &str); 5] = [
+    ("space", "tick"),
+    ("a", "all"),
+    ("n", "none"),
+    ("enter", "save"),
+    ("q", "cancel"),
+];
+
+/// What the full-screen list's band says on its left.
+const BAND_LABEL: &str = "Save and watch";
+
+/// The list's rows and count, each `width` wide: on the panel colour, the
+/// row under the cursor in plum.
+fn rows(picker: &Picker, width: usize) -> Vec<String> {
+    use super::{PANEL, PLUM, on_panel};
+    picker
+        .lines(true)
+        .iter()
+        .map(|line| {
+            if line.starts_with(PLUM) {
+                on_panel(line, PLUM, width)
+            } else {
+                on_panel(line, PANEL, width)
+            }
+        })
+        .collect()
+}
+
+/// The list as the full screen draws it, `width` wide: one rounded frame on
+/// a raised surface holding the masthead (`head()`, drawn at the inside
+/// width), a title bar, the rows, and the band (`lit` or not). Returns the
+/// body's lines, the index of the list's first row, and the band with the
+/// frame's bottom edge under it.
+pub fn screen(
+    picker: &Picker,
+    head: &dyn Fn() -> String,
+    width: usize,
+    lit: bool,
+) -> (Vec<String>, usize, String) {
+    use super::{FRAME_INSET, frame_band, frame_lines, frame_open, frame_side};
+    let inner = width - 2 * FRAME_INSET;
+    // The masthead and the band size themselves to the look's width.
+    let _narrow = super::look::narrow_to(inner);
+    let mut body = frame_open("cohors init", width);
+    body.extend(frame_lines(&head(), width));
+    body.push(frame_side("", width));
+    body.extend(frame_lines(
+        &super::title_bar(
+            "     \u{25a4} Choose your folders",
+            "tick the ones cohors should watch  ",
+            "70;44;66",
+            "224;154;212",
+            inner,
+            true,
+        ),
+        width,
+    ));
+    let first = body.len();
+    for row in rows(picker, inner) {
+        body.push(frame_side(&row, width));
+    }
+    body.push(frame_side("", width));
+    let band = super::look::action_band(BAND_LABEL, &BAND_KEYS, lit)
+        .unwrap_or_else(|| super::key_bar(&BAND_KEYS, true));
+    (body, first, frame_band(&band, width))
+}
+
+/// [`run`], on the whole screen in the middle of the terminal, in the look of
+/// the launch screen: the list in a frame under `head` and a band of buttons
+/// that pulses while it waits. `head` gives the masthead at the look's width.
+/// Clicks land exactly, because cohors placed every row itself.
+pub fn run_full(picker: &mut Picker, head: &dyn Fn() -> String) -> Result<Option<Vec<String>>> {
+    use ratatui::crossterm::event::{
+        self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    };
+
+    let width = super::look::get().width.max(40);
+
+    let _guard = super::FullScreen::enter()?;
+    let mut lit = true;
+    let (mut body, first, band) = screen(picker, head, width, lit);
+    // The band's own rows: not the frame's empty row and edge under it.
+    let band_rows = band.lines().count().saturating_sub(2) as u16;
+    // The frame runs straight on into the band: no gap between them.
+    let mut at = super::draw_full(&body, 0, &band)?;
+    let step = loop {
+        match event::poll(std::time::Duration::from_millis(650)) {
+            Ok(true) => {}
+            Ok(false) => {
+                lit = !lit;
+                super::draw_band(&screen(picker, head, width, lit).2, at)?;
+                continue;
+            }
+            Err(_) => break Step::Cancelled,
+        }
+        let key = match event::read().context("reading a key")? {
+            Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                KeyCode::Up | KeyCode::Char('k') => Key::Up,
+                KeyCode::Down | KeyCode::Char('j') => Key::Down,
+                KeyCode::Char(' ') | KeyCode::Char('x') => Key::Toggle,
+                KeyCode::Char('a') => Key::All,
+                KeyCode::Char('n') => Key::Nothing,
+                KeyCode::Enter => Key::Confirm,
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => Key::Cancel,
+                KeyCode::Char('q') | KeyCode::Esc => Key::Cancel,
+                _ => Key::Other,
+            },
+            Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                match at.column(m.column) {
+                    Some(col) if at.on_band(m.row, band_rows) => {
+                        let _narrow = super::look::narrow_to(width - 2 * super::FRAME_INSET);
+                        let col = col.checked_sub(super::FRAME_INSET).unwrap_or(usize::MAX);
+                        match super::look::band_button_at(BAND_LABEL, &BAND_KEYS, col) {
+                            Some(0) => Key::Toggle,
+                            Some(1) => Key::All,
+                            Some(2) => Key::Nothing,
+                            Some(3) => Key::Confirm,
+                            Some(4) => Key::Cancel,
+                            _ => Key::Other,
+                        }
+                    }
+                    Some(col) if col < width && m.row >= at.top => {
+                        let row = usize::from(m.row - at.top);
+                        match row.checked_sub(first) {
+                            Some(i) if i < picker.len() => {
+                                picker.go_to(i);
+                                Key::Toggle
+                            }
+                            _ => Key::Other,
+                        }
+                    }
+                    _ => Key::Other,
+                }
+            }
+            Event::Resize(..) => {
+                at = super::draw_full(&body, 0, &screen(picker, head, width, lit).2)?;
+                Key::Other
+            }
+            _ => Key::Other,
+        };
+        match picker.key(key) {
+            Step::Stay => {}
+            done => break done,
+        }
+        if key != Key::Other {
+            let (b, _, band) = screen(picker, head, width, lit);
+            body = b;
+            at = super::draw_full(&body, 0, &band)?;
+        }
+    };
+    Ok((step == Step::Done).then(|| picker.chosen()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +507,34 @@ mod tests {
         p.key(Key::Toggle);
         assert_eq!(p.chosen(), ["~/code", "~/work/clients"]);
         assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn the_full_screen_is_one_frame_of_one_width() {
+        let mut p = list();
+        p.key(Key::Down);
+        let (body, first, band) = screen(&p, &|| "head".to_string(), 96, true);
+        // The frame's edge and an empty row, the head, a gap, the title bar,
+        // then the rows.
+        assert_eq!(first, 5);
+        assert!(body[first].contains("~/code"));
+        assert!(
+            body[first + 1].contains(super::super::PLUM),
+            "the cursor row is plum"
+        );
+        // Every row of the frame, band included, is the same width.
+        for line in body.iter().chain(
+            band.lines()
+                .collect::<Vec<_>>()
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .iter(),
+        ) {
+            assert_eq!(super::super::shown_columns(line), 96, "{line:?}");
+        }
+        // A click on a band button is one of the keys the band names.
+        assert_eq!(BAND_KEYS[3], ("enter", "save"));
     }
 
     #[test]

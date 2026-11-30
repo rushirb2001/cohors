@@ -31,6 +31,17 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.6] — 2026-11-30
+
+### Changed
+
+- The launch screen and the folder list of `cohors init` sit in the middle of
+  the terminal, in one rounded frame on a raised surface, with their buttons
+  at the frame's foot. The folder list now takes the whole screen too, and
+  every one of its keys has a button that a click works.
+- A title bar leaves out its right-hand words when both sides would not fit,
+  instead of running past the edge.
+
 ## [0.9.5] — 2026-11-27
 
 ### Changed

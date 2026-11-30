@@ -64,27 +64,34 @@ pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
         let at_terminal = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
         if found.len() > 1 && at_terminal && !yes {
             let color = wants_color(true);
-            // The same header and section rule every cohors screen opens with.
+            // The same header every cohors screen opens with.
             let total: usize = found.iter().map(|row| row.repos).sum();
-            print!(
-                "{}",
-                masthead(
-                    &format!(
-                        "{} in {}",
-                        plural(total, "repository", "repositories"),
-                        plural(found.len(), "folder", "folders")
-                    ),
-                    "found under your home folder",
-                    color
-                )
+            let scanned = format!(
+                "{} in {}",
+                plural(total, "repository", "repositories"),
+                plural(found.len(), "folder", "folders")
             );
-            let heading = section(
-                "choose your folders",
-                "tick the ones cohors should watch",
-                color,
-            );
+            // A function, since a frame draws it narrower than the look.
+            let head_at = || masthead(&scanned, "found under your home folder", color);
+            let head = head_at();
             let mut picker = pick::Picker::new(found.into_iter().map(|f| f.row).collect());
-            match pick::run(&mut picker, color, &heading)? {
+            // At a colour terminal the list takes the whole screen, as the
+            // launch screen does; otherwise it is drawn in place.
+            let picked = if color {
+                let picked = pick::run_full(&mut picker, &head_at)?;
+                // Left in the terminal, over what was saved, as it was shown.
+                print!("{head}");
+                picked
+            } else {
+                print!("{head}");
+                let heading = section(
+                    "choose your folders",
+                    "tick the ones cohors should watch",
+                    color,
+                );
+                pick::run(&mut picker, color, &heading)?
+            };
+            match picked {
                 Some(chosen) => chosen,
                 None => {
                     println!("  Nothing was written. Run `cohors init` again when you are ready.");
@@ -2555,18 +2562,7 @@ fn launch_screen(
     // A title bar the full width: `left` on a tinted band, `right` at its end.
     // Without colour it is the same words on a ruled line.
     let bar = |left: &str, right: &str, bg: &str, fg: &str| -> String {
-        if !color {
-            let left = left.trim();
-            let right = right.trim();
-            let fill =
-                width.saturating_sub(2 + 3 + left.chars().count() + 2 + right.chars().count());
-            return format!("  -- {left} {} {right}\n", "-".repeat(fill.max(2)));
-        }
-        let pad = width.saturating_sub(left.chars().count() + right.chars().count());
-        format!(
-            "{BAR_OPEN}{fg};48;2;{bg}m{left}\x1b[22;38;2;170;170;176m{}{right}\x1b[0m\n",
-            " ".repeat(pad)
-        )
+        title_bar(left, right, bg, fg, width, color)
     };
     let green = |text: &str| sgr(color, "38;2;120;190;130", text);
     let tick = green(if color { "\u{2713}" } else { "+" });
@@ -2866,11 +2862,7 @@ fn launch_screen(
             if line.starts_with(BAR_OPEN) {
                 painted.push_str(line);
             } else if !line.trim().is_empty() {
-                painted.push_str(&format!(
-                    "{PANEL}{}{}\x1b[0m",
-                    line.replace("\x1b[0m", &format!("\x1b[0m{PANEL}")),
-                    " ".repeat(width.saturating_sub(shown_columns(line)))
-                ));
+                painted.push_str(&on_panel(line, PANEL, width));
             }
             painted.push('\n');
         }
@@ -2911,7 +2903,50 @@ fn folder_from_home(label: &str) -> String {
 const BAR_OPEN: &str = "\x1b[1;38;2;";
 
 /// The dashboard's panel colour, as a background.
-const PANEL: &str = "\x1b[48;2;40;40;42m";
+pub(crate) const PANEL: &str = "\x1b[48;2;40;40;42m";
+
+/// The plum of a folder's title bar and of the row under a cursor.
+pub(crate) const PLUM: &str = "\x1b[48;2;58;34;54m";
+
+/// A title bar `width` wide: `left` bold on the `bg` band in `fg`, `right`
+/// quieter at its end (both are RGB triples, `r;g;b`). Without colour it is
+/// the same words on a ruled line.
+pub(crate) fn title_bar(
+    left: &str,
+    right: &str,
+    bg: &str,
+    fg: &str,
+    width: usize,
+    color: bool,
+) -> String {
+    // When both do not fit, the right-hand words (the quieter ones) go.
+    let right = if left.chars().count() + right.chars().count() > width {
+        ""
+    } else {
+        right
+    };
+    if !color {
+        let left = left.trim();
+        let right = right.trim();
+        let fill = width.saturating_sub(2 + 3 + left.chars().count() + 2 + right.chars().count());
+        return format!("  -- {left} {} {right}\n", "-".repeat(fill.max(2)));
+    }
+    let pad = width.saturating_sub(left.chars().count() + right.chars().count());
+    format!(
+        "{BAR_OPEN}{fg};48;2;{bg}m{left}\x1b[22;38;2;170;170;176m{}{right}\x1b[0m\n",
+        " ".repeat(pad)
+    )
+}
+
+/// `line` on the background `bg` out to `width` columns, the background kept
+/// through every colour reset inside it. No newline is added.
+pub(crate) fn on_panel(line: &str, bg: &str, width: usize) -> String {
+    format!(
+        "{bg}{}{}\x1b[0m",
+        line.replace("\x1b[0m", &format!("\x1b[0m{bg}")),
+        " ".repeat(width.saturating_sub(shown_columns(line)))
+    )
+}
 
 /// The most rows of clean repositories one folder shows on the launch screen
 /// (three columns of them); the rest are counted.
@@ -3226,14 +3261,21 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
     let update = update
         .and_then(crate::update::Pending::state)
         .map(|state| state.notice());
-    let screen = launch_screen(
-        &overview,
-        &pairs,
-        first_run,
-        tip.as_ref(),
-        update.as_deref(),
-        color,
-    );
+    // At a colour terminal the screen is drawn inside a frame, so it is drawn
+    // that much narrower.
+    let full = interactive && color;
+    let screen = {
+        let _narrow =
+            full.then(|| look::narrow_to(look::get().width.saturating_sub(2 * FRAME_INSET)));
+        launch_screen(
+            &overview,
+            &pairs,
+            first_run,
+            tip.as_ref(),
+            update.as_deref(),
+            color,
+        )
+    };
     // The tip counts as shown only when it was: the notice takes its place.
     if let (Some(env), Some(tip), None) = (&tip_env, &tip, &update) {
         cohors_fleet::tips::note_shown(env, std::slice::from_ref(tip), now_secs());
@@ -3242,7 +3284,7 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
     // At a colour terminal the launch screen takes the whole screen, as the
     // dashboard does, so the two are one experience; what it said is left in
     // the terminal as a few lines when it closes.
-    if interactive && color {
+    if full {
         let open = launch_full(&screen)?;
         let folders: Vec<String> = pairs.iter().map(|(_, dir)| folder_from_home(dir)).collect();
         let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
@@ -3303,10 +3345,26 @@ fn launch_receipt(overview: &cohors_core::Overview, folders: &[&str], color: boo
     out
 }
 
-/// Puts the terminal back as it was when dropped (the normal screen, the
-/// cursor, no mouse reporting, cooked mode), so no way out of [`launch_full`],
+/// A screen of cohors's own that takes the whole terminal (the launch screen,
+/// the folder list of `cohors init`): it enters the alternate screen, raw mode
+/// and mouse reporting, and puts all three back when dropped, so no way out,
 /// a panic included, leaves the shell on a blank alternate screen.
-struct FullScreen;
+pub(crate) struct FullScreen;
+
+impl FullScreen {
+    pub(crate) fn enter() -> Result<Self> {
+        use ratatui::crossterm::{cursor, event, execute, terminal};
+        terminal::enable_raw_mode().context("entering raw mode")?;
+        let guard = FullScreen;
+        execute!(
+            std::io::stdout(),
+            terminal::EnterAlternateScreen,
+            cursor::Hide,
+            event::EnableMouseCapture
+        )?;
+        Ok(guard)
+    }
+}
 
 impl Drop for FullScreen {
     fn drop(&mut self) {
@@ -3321,91 +3379,194 @@ impl Drop for FullScreen {
     }
 }
 
+/// Where a full screen was drawn: its left column, its top row, and the
+/// band's first row. A click is read against these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub left: u16,
+    pub top: u16,
+    pub band: u16,
+}
+
+impl Place {
+    /// The screen is at most the look's width wide; on a wider or taller
+    /// terminal it sits in the middle as one block: `body` rows, `gap` empty rows, then
+    /// `band` rows. When it is taller than the terminal it starts at the top
+    /// and the band is pinned to the bottom rows.
+    pub(crate) fn centred(body: usize, gap: u16, band: u16, cols: u16, rows: u16) -> Place {
+        let width = look::get().width as u16;
+        let left = cols.saturating_sub(width) / 2;
+        let block = body as u16 + gap + band;
+        if block <= rows {
+            let top = (rows - block) / 2;
+            Place {
+                left,
+                top,
+                band: top + block - band,
+            }
+        } else {
+            Place {
+                left,
+                top: 0,
+                band: rows.saturating_sub(band),
+            }
+        }
+    }
+
+    /// The column inside the screen a terminal column is on, if it is on it.
+    pub(crate) fn column(self, col: u16) -> Option<usize> {
+        col.checked_sub(self.left).map(usize::from)
+    }
+
+    /// Whether terminal row `row` is one of the band's `rows` rows.
+    pub(crate) fn on_band(self, row: u16, rows: u16) -> bool {
+        row >= self.band && row < self.band + rows
+    }
+}
+
+/// Draw `body` and `band` on the whole screen, centred ([`Place::centred`]).
+/// Body lines that do not fit are left out with a line saying how many.
+pub(crate) fn draw_full(body: &[String], gap: u16, band: &str) -> Result<Place> {
+    use ratatui::crossterm::terminal::{Clear, ClearType, size};
+    use ratatui::crossterm::{cursor, queue};
+    let mut out = std::io::stdout();
+    let (cols, rows) = size().unwrap_or((80, 24));
+    let band_rows = band.lines().count() as u16;
+    let at = Place::centred(body.len(), gap, band_rows, cols, rows);
+    queue!(out, Clear(ClearType::All))?;
+    // `gap` rows are kept between the body and the band.
+    let room = usize::from(at.band.saturating_sub(at.top + gap));
+    let fits = body.len() <= room;
+    let shown = if fits {
+        body.len()
+    } else {
+        room.saturating_sub(1)
+    };
+    for (i, line) in body.iter().take(shown).enumerate() {
+        queue!(out, cursor::MoveTo(at.left, at.top + i as u16))?;
+        write!(out, "{line}")?;
+    }
+    if !fits && room > 0 {
+        queue!(out, cursor::MoveTo(at.left, at.top + shown as u16))?;
+        write!(
+            out,
+            "  {}",
+            dim(
+                true,
+                &format!("\u{2026} {} more lines not shown", body.len() - shown)
+            )
+        )?;
+    }
+    draw_band(band, at)?;
+    Ok(at)
+}
+
+/// Draw only the band again (to pulse it), where [`draw_full`] put it.
+pub(crate) fn draw_band(band: &str, at: Place) -> Result<()> {
+    use ratatui::crossterm::{cursor, queue};
+    let mut out = std::io::stdout();
+    for (i, line) in band.lines().enumerate() {
+        queue!(out, cursor::MoveTo(at.left, at.band + i as u16))?;
+        write!(out, "{line}")?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// Columns between a frame's edge and what is drawn inside it.
+pub(crate) const FRAME_INSET: usize = 2;
+
+/// The surface inside a frame, a step lighter than the terminal, so a full
+/// screen reads as one window raised off it.
+const SURFACE: &str = "\x1b[48;2;34;31;40m";
+
+/// A frame's edge colour (cohors's pink, quieter than the band).
+const EDGE: &str = "\x1b[38;2;150;96;140m";
+
+/// The top of a frame `width` wide with `title` set into its edge
+/// (`╭─ title ───╮`), then an empty row of the surface under it.
+pub(crate) fn frame_open(title: &str, width: usize) -> Vec<String> {
+    let fill = width.saturating_sub(title.chars().count() + 6);
+    vec![
+        format!(
+            "{EDGE}\u{256d}\u{2500} \x1b[1;38;2;224;154;212m{title}\x1b[0m{EDGE} {}\u{2500}\u{256e}\x1b[0m",
+            "\u{2500}".repeat(fill)
+        ),
+        frame_side("", width),
+    ]
+}
+
+/// `line` between a frame's two sides, `width` wide in all, on the surface.
+pub(crate) fn frame_side(line: &str, width: usize) -> String {
+    format!(
+        "{EDGE}\u{2502}\x1b[0m{}{EDGE}\u{2502}\x1b[0m",
+        on_panel(&format!(" {line}"), SURFACE, width.saturating_sub(2))
+    )
+}
+
+/// Every line of `text` between a frame's sides.
+pub(crate) fn frame_lines(text: &str, width: usize) -> Vec<String> {
+    text.trim_end_matches('\n')
+        .lines()
+        .map(|line| frame_side(line, width))
+        .collect()
+}
+
+/// An action band inside a frame, then an empty row and the frame's bottom
+/// edge, as one string; the band's own rows are all but the last two.
+pub(crate) fn frame_band(band: &str, width: usize) -> String {
+    let mut rows = frame_lines(band, width);
+    rows.push(frame_side("", width));
+    rows.push(format!(
+        "{EDGE}\u{2570}{}\u{256f}\x1b[0m",
+        "\u{2500}".repeat(width.saturating_sub(2))
+    ));
+    rows.join("\n") + "\n"
+}
+
 /// Show the launch screen on the whole screen and wait: `true` to open the
 /// dashboard (Enter, `y`, or a click on the open button), `false` to leave
 /// (`q`, Esc, Ctrl-C, or a click on quit).
 ///
-/// The action band is pinned to the bottom rows and pulses while it waits. A
-/// screen with more lines than the terminal shows what fits and says how many
-/// are left, since everything on it is in the dashboard. Because the screen is
-/// drawn from the top, a click's row and column say exactly what was clicked.
+/// `screen` was drawn [`FRAME_INSET`] columns narrower on each side than the
+/// look, and is shown inside a frame on a raised surface in the middle of the
+/// terminal, its action band at the frame's foot, pulsing while it waits.
+/// Because cohors placed every row itself, a click's row and column say
+/// exactly what was clicked.
 fn launch_full(screen: &str) -> Result<bool> {
     use ratatui::crossterm::event::{
-        self, EnableMouseCapture, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
-    };
-    use ratatui::crossterm::terminal::{
-        Clear, ClearType, EnterAlternateScreen, enable_raw_mode, size,
-    };
-    use ratatui::crossterm::{cursor, execute, queue};
-
-    let band_lit = launch_action(true, true);
-    let band_rows = band_lit.lines().count() as u16;
-    let body: Vec<&str> = screen
-        .strip_suffix(band_lit.as_str())
-        .unwrap_or(screen)
-        .trim_end_matches('\n')
-        .lines()
-        .collect();
-
-    let mut out = std::io::stdout();
-    enable_raw_mode().context("entering raw mode for the launch screen")?;
-    let _guard = FullScreen;
-    execute!(out, EnterAlternateScreen, cursor::Hide, EnableMouseCapture)?;
-
-    let draw_band = |out: &mut std::io::Stdout, rows: u16, lit: bool| -> Result<()> {
-        let band = launch_action(true, lit);
-        for (i, line) in band.lines().enumerate() {
-            queue!(
-                out,
-                cursor::MoveTo(0, rows.saturating_sub(band_rows) + i as u16),
-                Clear(ClearType::CurrentLine)
-            )?;
-            write!(out, "{line}")?;
-        }
-        out.flush()?;
-        Ok(())
-    };
-    let draw = |out: &mut std::io::Stdout, lit: bool| -> Result<u16> {
-        let (_, rows) = size().unwrap_or((80, 24));
-        queue!(out, Clear(ClearType::All))?;
-        // One row is kept between the body and the band.
-        let room = usize::from(rows.saturating_sub(band_rows + 1));
-        let fits = body.len() <= room;
-        let shown = if fits {
-            body.len()
-        } else {
-            room.saturating_sub(1)
-        };
-        for (i, line) in body.iter().take(shown).enumerate() {
-            queue!(out, cursor::MoveTo(0, i as u16))?;
-            write!(out, "{line}")?;
-        }
-        if !fits && room > 0 {
-            queue!(out, cursor::MoveTo(0, shown as u16))?;
-            write!(
-                out,
-                "  {}",
-                dim(
-                    true,
-                    &format!(
-                        "\u{2026} {} more lines; all of it is in the dashboard",
-                        body.len() - shown
-                    )
-                )
-            )?;
-        }
-        draw_band(out, rows, lit)?;
-        Ok(rows)
+        self, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
     };
 
+    let width = look::get().width;
+    let inner = width.saturating_sub(2 * FRAME_INSET);
+    // The band, in a frame, at the inside width.
+    let band = |lit: bool| {
+        let _narrow = look::narrow_to(inner);
+        frame_band(&launch_action(true, lit), width)
+    };
+    let plain_band = {
+        let _narrow = look::narrow_to(inner);
+        launch_action(true, true)
+    };
+    let mut body = frame_open("cohors", width);
+    body.extend(frame_lines(
+        screen.strip_suffix(plain_band.as_str()).unwrap_or(screen),
+        width,
+    ));
+    body.push(frame_side("", width));
+    // The band's own rows: not the frame's empty row and edge under it.
+    let band_rows = band(true).lines().count().saturating_sub(2) as u16;
+
+    let _guard = FullScreen::enter()?;
     let mut lit = true;
-    let mut rows = draw(&mut out, lit)?;
+    let mut at = draw_full(&body, 0, &band(lit))?;
     let open = loop {
         match event::poll(std::time::Duration::from_millis(650)) {
             Ok(true) => {}
             Ok(false) => {
                 lit = !lit;
-                draw_band(&mut out, rows, lit)?;
+                draw_band(&band(lit), at)?;
                 continue;
             }
             Err(_) => break false,
@@ -3418,16 +3579,21 @@ fn launch_full(screen: &str) -> Result<bool> {
                 _ => {}
             },
             Ok(Event::Mouse(m)) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
-                if m.row + band_rows < rows {
+                let Some(col) = at
+                    .column(m.column)
+                    .filter(|_| at.on_band(m.row, band_rows))
+                    .and_then(|col| col.checked_sub(FRAME_INSET))
+                else {
                     continue;
-                }
-                match look::band_button_at("Open the dashboard", &LAUNCH_KEYS, m.column as usize) {
+                };
+                let _narrow = look::narrow_to(inner);
+                match look::band_button_at("Open the dashboard", &LAUNCH_KEYS, col) {
                     Some(0) => break true,
                     Some(_) => break false,
                     None => {}
                 }
             }
-            Ok(Event::Resize(..)) => rows = draw(&mut out, lit)?,
+            Ok(Event::Resize(..)) => at = draw_full(&body, 0, &band(lit))?,
             Ok(_) => {}
             Err(_) => break false,
         }
@@ -3993,6 +4159,21 @@ mod tests {
             launch_screen(&o, &roots, true, None, None, false)
         });
         insta::assert_snapshot!("launch_screen_first_run", screen);
+    }
+
+    #[test]
+    fn a_full_screen_sits_in_the_middle_and_pins_its_band_when_too_tall() {
+        let width = look::get().width as u16;
+        // 10 rows of body, a gap and a 3-row band on a 200x40 terminal.
+        let at = Place::centred(10, 1, 3, 200, 40);
+        assert_eq!(at.left, (200 - width) / 2);
+        assert_eq!((at.top, at.band), (13, 24));
+        assert!(at.on_band(24, 3) && at.on_band(26, 3) && !at.on_band(27, 3));
+        assert_eq!(at.column(at.left + 5), Some(5));
+        assert_eq!(at.column(at.left - 1), None, "left of the screen");
+        // Taller than the terminal: from the top, the band on the last rows.
+        let at = Place::centred(50, 1, 3, 80, 24);
+        assert_eq!((at.top, at.band), (0, 21));
     }
 
     #[test]
