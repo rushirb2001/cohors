@@ -314,8 +314,23 @@ pub const BAND_KEYS: [(&str, &str); 5] = [
     ("q", "cancel"),
 ];
 
-/// What the full-screen list's band says on its left.
-const BAND_LABEL: &str = "Save and watch";
+/// The words on a full-screen list: the frame's title, the title bar and its
+/// note, and what the band says it does.
+#[derive(Debug, Clone, Copy)]
+pub struct Labels {
+    pub frame: &'static str,
+    pub title: &'static str,
+    pub note: &'static str,
+    pub band: &'static str,
+}
+
+/// `cohors init`'s folder list.
+pub const FOLDERS: Labels = Labels {
+    frame: "cohors init",
+    title: "Choose your folders",
+    note: "tick the ones cohors should watch",
+    band: "Save and watch",
+};
 
 /// The list's rows and count, each `width` wide: on the panel colour, the
 /// row under the cursor in plum.
@@ -342,6 +357,7 @@ fn rows(picker: &Picker, width: usize) -> Vec<String> {
 pub fn screen(
     picker: &Picker,
     head: &dyn Fn() -> String,
+    labels: Labels,
     width: usize,
     lit: bool,
 ) -> (Vec<String>, usize, String) {
@@ -349,13 +365,13 @@ pub fn screen(
     let inner = width - 2 * FRAME_INSET;
     // The masthead and the band size themselves to the look's width.
     let _narrow = super::look::narrow_to(inner);
-    let mut body = frame_open("cohors init", width);
+    let mut body = frame_open(labels.frame, width);
     body.extend(frame_lines(&head(), width));
     body.push(frame_side("", width));
     body.extend(frame_lines(
         &super::title_bar(
-            "     \u{25a4} Choose your folders",
-            "tick the ones cohors should watch  ",
+            &format!("     \u{25a4} {}", labels.title),
+            &format!("{}  ", labels.note),
             "70;44;66",
             "224;154;212",
             inner,
@@ -368,7 +384,7 @@ pub fn screen(
         body.push(frame_side(&row, width));
     }
     body.push(frame_side("", width));
-    let band = super::look::action_band(BAND_LABEL, &BAND_KEYS, lit)
+    let band = super::look::action_band(labels.band, &BAND_KEYS, lit)
         .unwrap_or_else(|| super::key_bar(&BAND_KEYS, true));
     (body, first, frame_band(&band, width))
 }
@@ -377,7 +393,11 @@ pub fn screen(
 /// the launch screen: the list in a frame under `head` and a band of buttons
 /// that pulses while it waits. `head` gives the masthead at the look's width.
 /// Clicks land exactly, because cohors placed every row itself.
-pub fn run_full(picker: &mut Picker, head: &dyn Fn() -> String) -> Result<Option<Vec<String>>> {
+pub fn run_full(
+    picker: &mut Picker,
+    head: &dyn Fn() -> String,
+    labels: Labels,
+) -> Result<Option<Vec<String>>> {
     use ratatui::crossterm::event::{
         self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
     };
@@ -386,7 +406,7 @@ pub fn run_full(picker: &mut Picker, head: &dyn Fn() -> String) -> Result<Option
 
     let _guard = super::FullScreen::enter()?;
     let mut lit = true;
-    let (mut body, first, band) = screen(picker, head, width, lit);
+    let (mut body, first, band) = screen(picker, head, labels, width, lit);
     // The band's own rows: not the frame's empty row and edge under it.
     let band_rows = band.lines().count().saturating_sub(2) as u16;
     // The frame runs straight on into the band: no gap between them.
@@ -396,7 +416,7 @@ pub fn run_full(picker: &mut Picker, head: &dyn Fn() -> String) -> Result<Option
             Ok(true) => {}
             Ok(false) => {
                 lit = !lit;
-                super::draw_band(&screen(picker, head, width, lit).2, at)?;
+                super::draw_band(&screen(picker, head, labels, width, lit).2, at)?;
                 continue;
             }
             Err(_) => break Step::Cancelled,
@@ -418,7 +438,7 @@ pub fn run_full(picker: &mut Picker, head: &dyn Fn() -> String) -> Result<Option
                     Some(col) if at.on_band(m.row, band_rows) => {
                         let _narrow = super::look::narrow_to(width - 2 * super::FRAME_INSET);
                         let col = col.checked_sub(super::FRAME_INSET).unwrap_or(usize::MAX);
-                        match super::look::band_button_at(BAND_LABEL, &BAND_KEYS, col) {
+                        match super::look::band_button_at(labels.band, &BAND_KEYS, col) {
                             Some(0) => Key::Toggle,
                             Some(1) => Key::All,
                             Some(2) => Key::Nothing,
@@ -441,7 +461,7 @@ pub fn run_full(picker: &mut Picker, head: &dyn Fn() -> String) -> Result<Option
                 }
             }
             Event::Resize(..) => {
-                at = super::draw_full(&body, 0, &screen(picker, head, width, lit).2)?;
+                at = super::draw_full(&body, 0, &screen(picker, head, labels, width, lit).2)?;
                 Key::Other
             }
             _ => Key::Other,
@@ -451,7 +471,7 @@ pub fn run_full(picker: &mut Picker, head: &dyn Fn() -> String) -> Result<Option
             done => break done,
         }
         if key != Key::Other {
-            let (b, _, band) = screen(picker, head, width, lit);
+            let (b, _, band) = screen(picker, head, labels, width, lit);
             body = b;
             at = super::draw_full(&body, 0, &band)?;
         }
@@ -513,7 +533,7 @@ mod tests {
     fn the_full_screen_is_one_frame_of_one_width() {
         let mut p = list();
         p.key(Key::Down);
-        let (body, first, band) = screen(&p, &|| "head".to_string(), 96, true);
+        let (body, first, band) = screen(&p, &|| "head".to_string(), FOLDERS, 96, true);
         // The frame's edge and an empty row, the head, a gap, the title bar,
         // then the rows.
         assert_eq!(first, 5);

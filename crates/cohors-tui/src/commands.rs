@@ -1,6 +1,7 @@
 //! Implementations of the CLI subcommands.
 
 pub mod agent;
+pub mod connect;
 pub mod hook;
 pub mod launchpad;
 pub mod look;
@@ -78,7 +79,7 @@ pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
             // At a colour terminal the list takes the whole screen, as the
             // launch screen does; otherwise it is drawn in place.
             let picked = if color {
-                let picked = pick::run_full(&mut picker, &head_at)?;
+                let picked = pick::run_full(&mut picker, &head_at, pick::FOLDERS)?;
                 // Left in the terminal, over what was saved, as it was shown.
                 print!("{head}");
                 picked
@@ -162,6 +163,8 @@ pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
             dim(color, &format!("The old config is kept as {kept}"))
         );
     }
+    // The folders are set; the other half of setup is the agent asking.
+    connect::offer(connect::When::Always, color);
     Ok(())
 }
 
@@ -3224,6 +3227,11 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let color = wants_color(std::io::stdout().is_terminal());
 
+    // The very first run asks, once, which AI agents should have cohors.
+    if first_run && interactive {
+        connect::offer(connect::When::Once, color);
+    }
+
     // Discovery walks the disk, which on a large fleet is a beat or two of
     // silence. Say what is happening, then wipe the line.
     let announce = interactive && std::io::stderr().is_terminal();
@@ -3448,14 +3456,19 @@ pub(crate) fn draw_full(body: &[String], gap: u16, band: &str) -> Result<Place> 
     }
     if !fits && room > 0 {
         queue!(out, cursor::MoveTo(at.left, at.top + shown as u16))?;
-        write!(
-            out,
+        let note = format!(
             "  {}",
             dim(
                 true,
                 &format!("\u{2026} {} more lines not shown", body.len() - shown)
             )
-        )?;
+        );
+        // Inside a frame the note is a row of the frame, sides and all.
+        if body.first().is_some_and(|line| line.starts_with(EDGE)) {
+            write!(out, "{}", frame_side(&note, look::get().width))?;
+        } else {
+            write!(out, "{note}")?;
+        }
     }
     draw_band(band, at)?;
     Ok(at)

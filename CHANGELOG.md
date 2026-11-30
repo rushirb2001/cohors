@@ -31,6 +31,23 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.7] — 2026-11-30
+
+### Added
+
+- `cohors init`, and the very first plain `cohors`, offer to connect cohors
+  to the AI agents on this machine: Claude Code, Codex, Gemini CLI, VS Code,
+  Cursor and Windsurf, whichever are installed and do not have it yet. They
+  are listed as tick boxes, all ticked; keep one, some or all. Each is
+  connected the way it documents, through its own `mcp add` command or one
+  entry added to its MCP settings file (the old file kept as `.bak`), by
+  cohors' full path and read-only. The first run asks only once.
+
+### Fixed
+
+- On a short terminal the framed launch screen's "more lines not shown" note
+  is a row of the frame, not drawn across its edge.
+
 ## [0.9.6] — 2026-11-30
 
 ### Changed
