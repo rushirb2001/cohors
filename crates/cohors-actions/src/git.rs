@@ -421,10 +421,15 @@ pub fn commit_repo(
         .filter(|w| !w.missing && w.status.is_dirty())
     {
         let label = format!("{name} worktree {}", wt.name);
-        let recent = wt.touched.is_some_and(|t| now - t < ACTIVE_WORKTREE_SECS);
-        parts.push(if recent {
+        // Fail closed: a change time that could not be read may be a minute ago.
+        let recent = wt.touched.is_none_or(|t| now - t < ACTIVE_WORKTREE_SECS);
+        parts.push(if wt.status.conflicted > 0 {
+            Ok(format!("{label}: left alone, it has conflicts to resolve"))
+        } else if let Some(op) = operation_in(&wt.path) {
+            Ok(format!("{label}: left alone, a {op} is in progress there"))
+        } else if recent {
             Ok(format!(
-                "{label}: left alone, its files changed in the last {} minutes",
+                "{label}: left alone, its files may have changed in the last {} minutes",
                 ACTIVE_WORKTREE_SECS / 60
             ))
         } else if !matches!(wt.branch, cohors_core::Branch::Named(_)) {
@@ -436,6 +441,58 @@ pub fn commit_repo(
         });
     }
     combine(parts, format!("{name}: nothing to commit"))
+}
+
+/// The operation git is in the middle of in the checkout at `path` (a
+/// linked worktree has its own), if any: the same states that keep cohors
+/// from committing in a main checkout.
+fn operation_in(path: &Utf8Path) -> Option<&'static str> {
+    const MARKERS: [(&str, &str); 6] = [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("BISECT_LOG", "bisect"),
+    ];
+    MARKERS.iter().find_map(|(marker, op)| {
+        let out = run_git(path, &["rev-parse", "--git-path", marker]).ok()?;
+        let rel = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!rel.is_empty() && path.join(&rel).exists()).then_some(*op)
+    })
+}
+
+/// What a `push` or `commit` of a repository would do in its linked
+/// worktrees, one line each, for a dry run or a confirmation to show before
+/// anything moves. Empty for other verbs, or when no worktree holds work.
+pub fn worktree_preview(verb: &str, worktrees: &[cohors_core::LinkedWorktree]) -> Vec<String> {
+    let branch = |w: &cohors_core::LinkedWorktree| match &w.branch {
+        cohors_core::Branch::Named(b) => Some(b.clone()),
+        _ => None,
+    };
+    worktrees
+        .iter()
+        .filter(|w| !w.missing)
+        .filter_map(|w| match verb {
+            "push" if w.unpushed > 0 => Some(match branch(w) {
+                Some(b) => format!(
+                    "worktree {}: push {} on {b} to origin",
+                    w.name,
+                    plural(w.unpushed, "commit", "commits")
+                ),
+                None => format!("worktree {}: on no branch, cannot be pushed", w.name),
+            }),
+            "commit" if w.status.is_dirty() => Some(match branch(w) {
+                Some(b) => format!(
+                    "worktree {}: commit {} on {b}",
+                    w.name,
+                    plural(w.status.total(), "file", "files")
+                ),
+                None => format!("worktree {}: on no branch, cannot be committed", w.name),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 fn plural(n: u32, one: &str, many: &str) -> String {
@@ -1383,5 +1440,70 @@ mod tests {
         let res = commit_repo(&r.main, "shop", "wip", CommitOptions::default(), &wts, NOW).unwrap();
         assert!(res.contains("worktree agent-a: left alone"), "{res}");
         assert!(git_in(&r.wt, &["status", "--porcelain"]).contains("c.txt"));
+    }
+
+    #[test]
+    fn a_worktree_in_trouble_or_of_unknown_age_is_left_alone() {
+        let r = agent_repo();
+        let named = || cohors_core::Branch::Named("agent/a".into());
+        let commit = |wt: cohors_core::LinkedWorktree| {
+            commit_repo(&r.main, "shop", "wip", CommitOptions::default(), &[wt], NOW).unwrap()
+        };
+        // Conflicts to resolve.
+        let mut conflicted = linked(&r.wt, named(), 1, 1, Some(NOW - 3600));
+        conflicted.status.conflicted = 1;
+        assert!(commit(conflicted).contains("left alone, it has conflicts"));
+        // A change time that could not be read: fail closed.
+        assert!(
+            commit(linked(&r.wt, named(), 1, 1, None))
+                .contains("left alone, its files may have changed")
+        );
+        // A merge in progress in that worktree (its own git folder).
+        let marker = git_in(&r.wt, &["rev-parse", "--git-path", "MERGE_HEAD"]);
+        std::fs::write(
+            r.wt.join(marker.trim()),
+            "0000000000000000000000000000000000000000\n",
+        )
+        .unwrap();
+        assert!(
+            commit(linked(&r.wt, named(), 1, 1, Some(NOW - 3600)))
+                .contains("a merge is in progress")
+        );
+        // Nothing was committed in the worktree by any of these.
+        assert!(git_in(&r.wt, &["status", "--porcelain"]).contains("c.txt"));
+    }
+
+    #[test]
+    fn the_preview_names_what_a_push_or_commit_does_in_each_worktree() {
+        let named = cohors_core::Branch::Named("agent/a".into());
+        let detached = cohors_core::Branch::Detached("abc1234".into());
+        let wts = [
+            linked(
+                Utf8Path::new("/r/.claude/worktrees/agent-a"),
+                named,
+                2,
+                3,
+                None,
+            ),
+            linked(
+                Utf8Path::new("/r/.claude/worktrees/agent-b"),
+                detached,
+                1,
+                0,
+                None,
+            ),
+        ];
+        assert_eq!(
+            worktree_preview("push", &wts),
+            [
+                "worktree agent-a: push 2 commits on agent/a to origin",
+                "worktree agent-a: on no branch, cannot be pushed"
+            ]
+        );
+        assert_eq!(
+            worktree_preview("commit", &wts),
+            ["worktree agent-a: commit 3 files on agent/a"]
+        );
+        assert!(worktree_preview("fetch", &wts).is_empty());
     }
 }

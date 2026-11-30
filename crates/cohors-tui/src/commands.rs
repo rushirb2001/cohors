@@ -1702,6 +1702,10 @@ pub fn run_action(
                         row["secrets"] = serde_json::json!(cohors_actions::secret_paths(&files));
                         row["files"] = serde_json::json!(files);
                     }
+                    let worktrees = cohors_actions::worktree_preview(verb, &s.worktrees);
+                    if !worktrees.is_empty() {
+                        row["worktrees"] = serde_json::json!(worktrees);
+                    }
                     row
                 })
                 .collect();
@@ -3107,6 +3111,15 @@ fn print_targets(targets: &[&cohors_core::RepoSnapshot], action: Option<&CliActi
         // A commit's preview names the files, so nothing goes in unseen.
         if let (Some(CliAction::Commit(_, opts)), Some(path)) = (action, &s.path) {
             print!("{}", commit_preview(path, *opts, color));
+        }
+        // A push or commit also acts in the repo's linked worktrees: say how.
+        let verb = match action {
+            Some(CliAction::Push) => "push",
+            Some(CliAction::Commit(..)) => "commit",
+            _ => "",
+        };
+        for line in cohors_actions::worktree_preview(verb, &s.worktrees) {
+            println!("        {}", dim(color, &line));
         }
     }
 }

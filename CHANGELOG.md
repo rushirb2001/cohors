@@ -31,6 +31,18 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.9] — 2026-11-30
+
+### Fixed
+
+- A commit leaves a linked worktree alone, and says why, when it has
+  conflicts, when a merge, rebase, cherry-pick, revert or bisect is under way
+  there, or when the time its files last changed cannot be read: the same
+  care a main checkout gets.
+- A dry run of `push` or `commit`, and the confirmation before one, name what
+  it would do in each linked worktree ("worktree agent-a: push 2 commits on
+  agent/a to origin"), on the command line, in its JSON and over MCP.
+
 ## [0.9.8] — 2026-11-30
 
 ### Fixed

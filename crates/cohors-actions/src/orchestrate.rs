@@ -113,9 +113,25 @@ pub fn no_targets() -> Value {
 
 /// A `dry_run` preview: the exact target set + the action, with no side effects.
 pub fn dry_run_preview(action: Value, targets: &[RepoSnapshot]) -> Value {
+    // A push or a commit also acts in each repo's linked worktrees; the
+    // preview names what it would do there, so nothing moves unseen.
+    let verb = if action == json!("push") {
+        "push"
+    } else if action.get("commit").is_some() {
+        "commit"
+    } else {
+        ""
+    };
     let repos: Vec<Value> = targets
         .iter()
-        .map(|s| json!({ "repo": s.id.0, "name": s.name, "path": s.path }))
+        .map(|s| {
+            let mut row = json!({ "repo": s.id.0, "name": s.name, "path": s.path });
+            let worktrees = crate::git::worktree_preview(verb, &s.worktrees);
+            if !worktrees.is_empty() {
+                row["worktrees"] = json!(worktrees);
+            }
+            row
+        })
         .collect();
     json!({ "dry_run": true, "action": action, "targets": repos.len(), "repos": repos })
 }
