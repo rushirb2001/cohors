@@ -136,26 +136,15 @@ pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
     }
     cohors_config::write_starter(&path, true, &roots)
         .with_context(|| format!("writing config to {path}"))?;
-    print!(
-        "{}",
-        section("watching", &plural(roots.len(), "folder", "folders"), color)
+    print_watching(
+        &roots,
+        &crate::ui::abbrev_home(path.as_str()),
+        &[
+            ("cohors", "see your fleet"),
+            ("cohors config", "change the folders later"),
+        ],
+        color,
     );
-    for root in &roots {
-        print!("{}", guide_row(root, "", 0, color));
-    }
-    println!();
-    print!(
-        "{}",
-        section("saved", &crate::ui::abbrev_home(path.as_str()), color)
-    );
-    let rows = [
-        ("cohors", "see your fleet"),
-        ("cohors init --force", "choose the folders again"),
-    ];
-    let w = rows.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
-    for (cmd, why) in rows {
-        print!("{}", guide_row(cmd, why, w, color));
-    }
     if kept_old {
         let kept = crate::ui::abbrev_home(backup.as_str());
         println!(
@@ -166,6 +155,252 @@ pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
     // The folders are set; the other half of setup is the agent asking.
     connect::offer(connect::When::Always, color);
     Ok(())
+}
+
+/// `cohors config`: the folders cohors watches, changed without editing a
+/// file. Bare at a terminal it is the tick-box list (`pick`), with the
+/// folders watched now ticked; `add` and `remove` change one folder; `show`,
+/// `path` and `edit` say where the settings live or open them. Only `roots`
+/// is written, through the comment-preserving editor, so everything else in
+/// the file stays as the person left it.
+pub fn config(cli: &Cli, action: Option<&crate::cli::ConfigAction>) -> Result<()> {
+    use crate::cli::ConfigAction as A;
+    let path = config_path(cli)?;
+    let color = wants_color(std::io::stdout().is_terminal());
+    let home = cohors_config::paths::home_dir().ok();
+    let shown_path = crate::ui::abbrev_home(path.as_str());
+    let current: Vec<String> = cohors_config::Config::load(Some(&path))
+        .map(|c| c.roots)
+        .unwrap_or_default();
+    // Two spellings of one folder (`~/code`, `/Users/me/code`) are one folder.
+    let full = |root: &str| -> String {
+        let expanded = match &home {
+            Some(h) => cohors_config::expand_tilde(root, h),
+            None => root.to_string(),
+        };
+        std::fs::canonicalize(&expanded)
+            .map(|p| p.display().to_string())
+            .unwrap_or(expanded.trim_end_matches('/').to_string())
+    };
+    // How a folder is written in the file: from home with `~`, as everywhere.
+    let spelled = |folder: &str| -> String {
+        let full = full(folder);
+        match home.as_ref().map(|h| full_of(h.as_str())) {
+            Some(h) if full == h => "~".to_string(),
+            Some(h) => match full.strip_prefix(&format!("{h}/")) {
+                Some(rest) => format!("~/{rest}"),
+                None => full,
+            },
+            None => full,
+        }
+    };
+    let watching = |roots: &[String], color: bool| {
+        if roots.is_empty() {
+            print!("{}", section("watching", "nothing yet", color));
+            println!(
+                "  {}\n",
+                dim(
+                    color,
+                    "cohors looks in the folders where code usually lives"
+                )
+            );
+        }
+        print_watching(
+            roots,
+            &shown_path,
+            &[
+                ("cohors config", "tick the folders to watch"),
+                ("cohors config add <folder>", "watch one more"),
+                ("cohors config remove <folder>", "stop watching one"),
+            ],
+            color,
+        );
+    };
+
+    let at_terminal = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+    match action {
+        Some(A::Path) => {
+            println!("{path}");
+            Ok(())
+        }
+        Some(A::Show) => {
+            watching(&current, color);
+            Ok(())
+        }
+        None if !at_terminal => {
+            watching(&current, color);
+            Ok(())
+        }
+        Some(A::Edit) => {
+            if !path.exists() {
+                cohors_config::write_starter(&path, false, &current)
+                    .with_context(|| format!("writing {path}"))?;
+            }
+            let editor = cohors_config::Config::load(Some(&path))
+                .ok()
+                .and_then(|c| c.editor_command())
+                .or_else(|| {
+                    std::env::var("VISUAL")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("EDITOR")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty())
+                })
+                .unwrap_or_else(|| "vi".to_string());
+            // Through the shell, so an editor with flags (`code -w`) works,
+            // with the path passed as an argument, never spliced in.
+            let status = std::process::Command::new("sh")
+                .args(["-c", &format!("{editor} \"$1\""), "sh", path.as_str()])
+                .status()
+                .with_context(|| format!("starting {editor}"))?;
+            if !status.success() {
+                bail!("{editor} exited with {status}");
+            }
+            Ok(())
+        }
+        Some(A::Add { folders }) => {
+            let mut added = Vec::new();
+            for folder in folders {
+                let real = full(folder);
+                if !std::path::Path::new(&real).is_dir() {
+                    eprintln!("cohors: {folder} is not a folder");
+                    return Err(ExitCode(1).into());
+                }
+                let entry = spelled(folder);
+                let known = current.iter().chain(&added).any(|r| full(r) == real);
+                if !known {
+                    added.push(entry);
+                }
+            }
+            if added.is_empty() {
+                println!("  {}", dim(color, "Already watched; nothing changed."));
+            } else {
+                cohors_config::edit::add_roots(&path, &added)
+                    .with_context(|| format!("writing {path}"))?;
+            }
+            let now = cohors_config::Config::load(Some(&path))
+                .map(|c| c.roots)
+                .unwrap_or_default();
+            watching(&now, color);
+            Ok(())
+        }
+        Some(A::Remove { folders }) => {
+            let gone: Vec<String> = folders.iter().map(|f| full(f)).collect();
+            let kept: Vec<String> = current
+                .iter()
+                .filter(|r| !gone.contains(&full(r)))
+                .cloned()
+                .collect();
+            for (folder, real) in folders.iter().zip(&gone) {
+                if !current.iter().any(|r| &full(r) == real) {
+                    eprintln!("cohors: {folder} is not one of the watched folders");
+                    return Err(ExitCode(1).into());
+                }
+            }
+            cohors_config::edit::set_roots(&path, &kept)
+                .with_context(|| format!("writing {path}"))?;
+            watching(&kept, color);
+            Ok(())
+        }
+        None => {
+            // The folders watched now, ticked, then every other folder under
+            // home that holds repositories, unticked.
+            let mut rows: Vec<pick::Row> = current
+                .iter()
+                .map(|root| pick::Row {
+                    label: root.clone(),
+                    note: "watched now".into(),
+                    on: true,
+                })
+                .collect();
+            for found in found_folders(home.as_deref()) {
+                let real = full(&found.row.label);
+                let covered = current.iter().any(|r| full(r) == real);
+                if !covered {
+                    rows.push(pick::Row {
+                        on: false,
+                        ..found.row
+                    });
+                }
+            }
+            if rows.is_empty() {
+                println!("  No folders with git repositories were found under your home folder.");
+                println!(
+                    "  {}",
+                    dim(color, "Add one with: cohors config add <folder>")
+                );
+                return Ok(());
+            }
+            let scanned = format!(
+                "{} watched, {} more found",
+                plural(current.len(), "folder", "folders"),
+                rows.len() - current.len()
+            );
+            let head_at = || masthead(&scanned, &format!("saved in {shown_path}"), color);
+            let mut picker = pick::Picker::new(rows);
+            let labels = pick::Labels {
+                frame: "cohors config",
+                title: "Choose your folders",
+                note: "tick the ones cohors should watch",
+                band: "Save",
+            };
+            let picked = if color {
+                pick::run_full(&mut picker, &head_at, labels)?
+            } else {
+                print!("{}", head_at());
+                let heading = section(
+                    "choose your folders",
+                    "tick the ones cohors should watch",
+                    color,
+                );
+                pick::run(&mut picker, color, &heading)?
+            };
+            let Some(chosen) = picked else {
+                println!("  {}", dim(color, "Nothing changed."));
+                return Ok(());
+            };
+            let same = chosen.len() == current.len()
+                && chosen.iter().zip(&current).all(|(a, b)| full(a) == full(b));
+            if same {
+                println!("  {}", dim(color, "Nothing changed."));
+            } else {
+                cohors_config::edit::set_roots(&path, &chosen)
+                    .with_context(|| format!("writing {path}"))?;
+            }
+            watching(&chosen, color);
+            Ok(())
+        }
+    }
+}
+
+/// What cohors watches and where that is saved, then the commands to change
+/// it: what `cohors init` and `cohors config` both leave in the terminal.
+fn print_watching(roots: &[String], saved: &str, next: &[(&str, &str)], color: bool) {
+    if !roots.is_empty() {
+        print!(
+            "{}",
+            section("watching", &plural(roots.len(), "folder", "folders"), color)
+        );
+        for root in roots {
+            print!("{}", guide_row(root, "", 0, color));
+        }
+        println!();
+    }
+    print!("{}", section("saved", saved, color));
+    let w = next.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
+    for (cmd, why) in next {
+        print!("{}", guide_row(cmd, why, w, color));
+    }
+}
+
+/// `path` as its real location, for comparing folders.
+fn full_of(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| path.trim_end_matches('/').to_string())
 }
 
 /// One folder `cohors init` offers, with the number of repos behind it.
@@ -1351,6 +1586,7 @@ pub const COMMAND_GROUPS: &[(&str, &str, &[&str])] = &[
         "config, install, updates, completions",
         &[
             "init",
+            "config",
             "install",
             "update",
             "doctor",
@@ -1480,7 +1716,11 @@ pub fn help_decorations() -> (String, String) {
         ),
         (
             "cohors init",
-            "write a starter config, then just run `cohors`",
+            "find your repos, tick the folders to watch, connect your agents",
+        ),
+        (
+            "cohors config",
+            "change the folders cohors watches, no file to edit",
         ),
         (
             "cohors overview",
@@ -3133,7 +3373,7 @@ fn should_ask(dry_run: bool, json: bool, yes: bool) -> bool {
 
 /// Ask `question [y/N]` and wait for the answer: only `y` or `yes` goes
 /// ahead; Enter alone, anything else, or a closed input is no.
-fn confirm(question: &str, color: bool) -> bool {
+pub(crate) fn confirm(question: &str, color: bool) -> bool {
     use std::io::Write;
     print!("  {} {} ", bold(color, question), dim(color, "[y/N]"));
     let _ = std::io::stdout().flush();

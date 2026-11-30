@@ -185,7 +185,10 @@ impl Channel {
                 "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/rushirb2001/cohors/releases/latest/download/cohors-installer.sh | sh"
             }
             Channel::Cargo => "cargo install cohors",
-            Channel::Source => "cargo install --git https://github.com/rushirb2001/cohors cohors",
+            // A build from source never updates itself; cohors' own copy
+            // (the release, downloaded and kept current) is the one step that
+            // fixes that, and needs no toolchain.
+            Channel::Source => "cohors install",
         }
     }
 
@@ -952,6 +955,9 @@ mod tests {
         assert_eq!(Channel::Installer.source(), VersionSource::GithubRelease);
         assert_eq!(Channel::Npm.manual_command(), "npm i -g @cohors/cli@latest");
         assert_eq!(Channel::Cargo.manual_command(), "cargo install cohors");
+        // A build from source never updates itself: it is pointed at the
+        // self-updating copy, not at rebuilding from git.
+        assert_eq!(Channel::Source.manual_command(), "cohors install");
     }
 
     #[test]

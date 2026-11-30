@@ -31,6 +31,25 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.11] — 2026-11-30
+
+### Added
+
+- `cohors config` changes the folders cohors watches without editing a file.
+  Bare, it shows them as a list to tick: the ones watched now ticked, every
+  other folder under home with repositories beside them. `cohors config add
+  <folder>` and `remove <folder>` change one; `show`, `path` and `edit` say
+  what is watched, where that is saved, or open it in your editor. Only the
+  folders are written; comments and every other setting stay as they were.
+
+### Changed
+
+- A build from source points at `cohors install` to update, the self-updating
+  copy (the release, downloaded and kept current, no toolchain needed), and
+  `cohors update` at a terminal offers to set it up there and then.
+- `cohors init` ends by pointing at `cohors config` to change the folders
+  later, and shares its closing summary with `cohors config`.
+
 ## [0.9.10] — 2026-11-30
 
 ### Changed

@@ -78,9 +78,32 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+/// What `cohors config` does besides showing the list to tick.
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Watch one or more folders more.
+    Add {
+        /// Folders to watch (each must exist).
+        #[arg(required = true)]
+        folders: Vec<String>,
+    },
+    /// Stop watching one or more folders.
+    Remove {
+        /// Folders to stop watching, as `cohors config show` lists them.
+        #[arg(required = true)]
+        folders: Vec<String>,
+    },
+    /// Print what cohors watches, and where that is saved.
+    Show,
+    /// Print where the settings file is, and nothing else.
+    Path,
+    /// Open the settings file in your editor.
+    Edit,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Write a starter config file and print its path.
+    /// First-time setup: find your repos, tick the folders to watch, connect your agents.
     #[command(
         after_help = "Examples:\n  cohors init                       find your repos and tick the folders to watch\n  cohors init --root ~/code         seed it with one folder\n  cohors init --force               start over (the old file is kept as .bak)"
     )]
@@ -92,6 +115,20 @@ pub enum Command {
         /// Keep every folder found, without showing the list to tick.
         #[arg(long, short = 'y')]
         yes: bool,
+    },
+    /// Choose the folders cohors watches, without editing a file.
+    ///
+    /// Bare, at a terminal, it shows your folders as a list to tick: the ones
+    /// watched now are ticked, and every other folder under your home that
+    /// holds repositories is there to tick. Everything else in the settings
+    /// file (comments included) is kept as it was.
+    #[command(
+        after_help = "Examples:\n  cohors config                     tick the folders to watch\n  cohors config add ~/work          watch one more folder\n  cohors config remove ~/old        stop watching a folder\n  cohors config show                what cohors watches, and where that is saved\n  cohors config edit                open the settings file in your editor"
+    )]
+    #[command(display_order = 23)]
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
     },
     /// List every repo cohors finds, without reading them (no TUI).
     ///

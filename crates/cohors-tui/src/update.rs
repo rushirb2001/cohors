@@ -814,6 +814,24 @@ pub fn run_command(check_only: bool, json: bool) -> Result<()> {
             failure.reason
         );
     }
+    // A build from source never updates itself. At a terminal, offer the one
+    // step that fixes that for good: cohors' own copy, the release downloaded
+    // and kept current (the same as `cohors install`).
+    if !check_only
+        && ctx.channel == Channel::Source
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+    {
+        println!(
+            "A build from source does not update itself. cohors' own copy does: it downloads the release (no toolchain needed) and keeps it current."
+        );
+        let color = crate::commands::wants_color(true);
+        if crate::commands::confirm(&format!("Install cohors {version} as its own copy?"), color) {
+            return install_command(Some(&version));
+        }
+        println!("Nothing installed. `cohors install` does it any time.");
+        return Ok(());
+    }
     if check_only || !ctx.channel.installs_itself() {
         let available = UpdateState::Available {
             version,
