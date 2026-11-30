@@ -464,31 +464,49 @@ fn operation_in(path: &Utf8Path) -> Option<&'static str> {
 
 /// What a `push` or `commit` of a repository would do in its linked
 /// worktrees, one line each, for a dry run or a confirmation to show before
-/// anything moves. Empty for other verbs, or when no worktree holds work.
-pub fn worktree_preview(verb: &str, worktrees: &[cohors_core::LinkedWorktree]) -> Vec<String> {
+/// anything moves. `included` says whether this push or commit reaches the
+/// worktrees: when it does not (an agent's call without `worktrees: true`),
+/// each line says what is waiting there and how to include it. Empty for
+/// other verbs, or when no worktree holds work.
+pub fn worktree_preview(
+    verb: &str,
+    worktrees: &[cohors_core::LinkedWorktree],
+    included: bool,
+) -> Vec<String> {
     let branch = |w: &cohors_core::LinkedWorktree| match &w.branch {
         cohors_core::Branch::Named(b) => Some(b.clone()),
         _ => None,
     };
+    let left = |what: String| format!("{what}, left as is; pass worktrees: true to {verb} it too");
     worktrees
         .iter()
         .filter(|w| !w.missing)
         .filter_map(|w| match verb {
-            "push" if w.unpushed > 0 => Some(match branch(w) {
-                Some(b) => format!(
+            "push" if w.unpushed > 0 => Some(match (branch(w), included) {
+                (Some(b), true) => format!(
                     "worktree {}: push {} on {b} to origin",
                     w.name,
                     plural(w.unpushed, "commit", "commits")
                 ),
-                None => format!("worktree {}: on no branch, cannot be pushed", w.name),
+                (Some(b), false) => left(format!(
+                    "worktree {}: {} on {b} not pushed",
+                    w.name,
+                    plural(w.unpushed, "commit", "commits")
+                )),
+                (None, _) => format!("worktree {}: on no branch, cannot be pushed", w.name),
             }),
-            "commit" if w.status.is_dirty() => Some(match branch(w) {
-                Some(b) => format!(
+            "commit" if w.status.is_dirty() => Some(match (branch(w), included) {
+                (Some(b), true) => format!(
                     "worktree {}: commit {} on {b}",
                     w.name,
                     plural(w.status.total(), "file", "files")
                 ),
-                None => format!("worktree {}: on no branch, cannot be committed", w.name),
+                (Some(b), false) => left(format!(
+                    "worktree {}: {} uncommitted on {b}",
+                    w.name,
+                    plural(w.status.total(), "file", "files")
+                )),
+                (None, _) => format!("worktree {}: on no branch, cannot be committed", w.name),
             }),
             _ => None,
         })
@@ -1494,16 +1512,24 @@ mod tests {
             ),
         ];
         assert_eq!(
-            worktree_preview("push", &wts),
+            worktree_preview("push", &wts, true),
             [
                 "worktree agent-a: push 2 commits on agent/a to origin",
                 "worktree agent-a: on no branch, cannot be pushed"
             ]
         );
         assert_eq!(
-            worktree_preview("commit", &wts),
+            worktree_preview("commit", &wts, true),
             ["worktree agent-a: commit 3 files on agent/a"]
         );
-        assert!(worktree_preview("fetch", &wts).is_empty());
+        assert!(worktree_preview("fetch", &wts, true).is_empty());
+        // Not included (an agent that did not opt in): says what waits there
+        // and how to include it.
+        assert_eq!(
+            worktree_preview("push", &wts[..1], false),
+            [
+                "worktree agent-a: 2 commits on agent/a not pushed, left as is; pass worktrees: true to push it too"
+            ]
+        );
     }
 }

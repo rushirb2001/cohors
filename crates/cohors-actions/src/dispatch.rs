@@ -74,6 +74,7 @@ pub fn dispatch(
             // The worktree-mutating verbs skip conflicted / mid-operation repos
             // (see `worktree_block`); fetch and push never touch the worktree.
             let guard_worktree = matches!(verb, "pull" | "commit" | "stash");
+            let worktrees = crate::orchestrate::includes_worktrees(args);
             crate::orchestrate::git_action(
                 verb,
                 label,
@@ -93,15 +94,40 @@ pub fn dispatch(
                         "pull" => crate::git::pull_ff(path, name),
                         // Push and commit reach the repo's linked worktrees too:
                         // that is where agents leave work.
-                        "push" => crate::git::push_repo(path, name, &s.worktrees),
-                        "commit" => crate::git::commit_repo(
-                            path,
-                            name,
-                            message.as_deref().expect("commit message"),
-                            crate::git::CommitOptions::default(),
-                            &s.worktrees,
-                            now,
-                        ),
+                        // A row that is itself a linked worktree (one-repo
+                        // mode lists each checkout) is worktree work too: the
+                        // same opt-in, however the worktree was reached.
+                        "push" | "commit" if s.linked.is_some() && !worktrees => Ok(format!(
+                            "{name}: a linked worktree, left as is; pass worktrees: true to {verb} it too"
+                        )),
+                        "push" | "commit" => {
+                            // Worktrees only when the call asked for them; else
+                            // the result says what was left there.
+                            let reach = if worktrees { &s.worktrees[..] } else { &[] };
+                            let done = if verb == "push" {
+                                crate::git::push_repo(path, name, reach)
+                            } else {
+                                crate::git::commit_repo(
+                                    path,
+                                    name,
+                                    message.as_deref().expect("commit message"),
+                                    crate::git::CommitOptions::default(),
+                                    reach,
+                                    now,
+                                )
+                            };
+                            let left = if worktrees {
+                                Vec::new()
+                            } else {
+                                crate::git::worktree_preview(verb, &s.worktrees, false)
+                            };
+                            if left.is_empty() {
+                                done
+                            } else {
+                                let add = |m: String| format!("{m}; {}", left.join("; "));
+                                done.map(add).map_err(add)
+                            }
+                        }
                         "stash" => crate::git::stash_push(path, name),
                         other => Err(format!("`{other}` is not a git write action")),
                     }
@@ -143,6 +169,7 @@ fn run_dispatch(
         return Ok(crate::orchestrate::dry_run_preview(
             json!({ "run": command }),
             &targets,
+            false,
         ));
     }
     if !caps.allow_run {
@@ -192,6 +219,43 @@ mod tests {
     fn fleet() -> Vec<RepoSnapshot> {
         cohors_core::demo::fleet(NOW)
     }
+    /// A worktree reached as its own row (one-repo mode) is left alone by a
+    /// push or commit that did not opt in, before any git runs, and the
+    /// result says how to include it.
+    #[test]
+    fn a_worktree_row_needs_the_opt_in() {
+        let mut repos = fleet();
+        repos.truncate(1);
+        repos[0].error = None;
+        repos[0].path = Some("/nonexistent/cohors-optin-test".into());
+        repos[0].linked = Some(cohors_core::LinkedRow {
+            main: "/nonexistent/main".into(),
+            unpushed: 1,
+            unpushed_unique: 1,
+        });
+        let caps = Caps {
+            allow_writes: true,
+            allow_run: false,
+        };
+        let v = dispatch(
+            "push",
+            &json!({"selector": {"all": true}}),
+            &repos,
+            caps,
+            &[],
+            0,
+            NOW,
+            "t",
+        )
+        .unwrap();
+        let message = v["results"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("a linked worktree, left as is; pass worktrees: true"),
+            "{message}"
+        );
+        assert_eq!(v["results"][0]["ok"], true);
+    }
+
     fn call(verb: &str, args: Value, caps: Caps) -> Result<Value, String> {
         dispatch(verb, &args, &fleet(), caps, &[], 0, NOW, "cohors test")
     }

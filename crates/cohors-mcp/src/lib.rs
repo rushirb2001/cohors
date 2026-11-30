@@ -582,6 +582,12 @@ fn action_tool(def: &cohors_actions::ActionDef, selector_schema: &Value) -> Valu
         );
         required.push(json!("message"));
     }
+    if matches!(def.verb, "push" | "commit") {
+        props.insert(
+            "worktrees".into(),
+            json!({ "type": "boolean", "description": "Also act in each selected repo's linked worktrees, where coding agents leave work: push their branches to origin (publishing a new one) or commit their files on their own branches. Off by default; without it the result and the dry run say what was left in them. Preview with dry_run first." }),
+        );
+    }
     if def.needs_confirm {
         props.insert("confirm".into(), confirm);
     }

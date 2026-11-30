@@ -1702,7 +1702,7 @@ pub fn run_action(
                         row["secrets"] = serde_json::json!(cohors_actions::secret_paths(&files));
                         row["files"] = serde_json::json!(files);
                     }
-                    let worktrees = cohors_actions::worktree_preview(verb, &s.worktrees);
+                    let worktrees = cohors_actions::worktree_preview(verb, &s.worktrees, true);
                     if !worktrees.is_empty() {
                         row["worktrees"] = serde_json::json!(worktrees);
                     }
@@ -3118,7 +3118,7 @@ fn print_targets(targets: &[&cohors_core::RepoSnapshot], action: Option<&CliActi
             Some(CliAction::Commit(..)) => "commit",
             _ => "",
         };
-        for line in cohors_actions::worktree_preview(verb, &s.worktrees) {
+        for line in cohors_actions::worktree_preview(verb, &s.worktrees, true) {
             println!("        {}", dim(color, &line));
         }
     }

@@ -60,14 +60,14 @@ pub fn registry() -> &'static [ActionDef] {
             tier: Tier::Write,
             needs_confirm: false,
             destructive: false,
-            summary: "git push the current branch to its upstream across the selected repos; a branch that was never pushed is published (git push -u origin HEAD) so it starts tracking. Never force-pushes (git rejects non-fast-forward pushes), so it can't overwrite remote history. Pair after commit to land a cross-repo change. Requires a selector. Executing needs --allow-writes; dry_run:true previews the targets.",
+            summary: "git push the current branch to its upstream across the selected repos; a branch that was never pushed is published (git push -u origin HEAD) so it starts tracking. Never force-pushes (git rejects non-fast-forward pushes), so it can't overwrite remote history. Pair after commit to land a cross-repo change. Pushes the main checkout only; add worktrees: true to also push the branches of linked worktrees, where coding agents leave commits (the dry run names them). Requires a selector. Executing needs --allow-writes; dry_run:true previews the targets.",
         },
         ActionDef {
             verb: "commit",
             tier: Tier::Write,
             needs_confirm: true,
             destructive: false,
-            summary: "git add -A + git commit -m <message> across the selected repos (stages tracked AND untracked; \"nothing to commit\" is a no-op). Never amends or rewrites history. Pair with push to finish a cross-repo change. Requires selector and message. Executing needs --allow-writes AND confirm:true; dry_run:true previews the target set with neither.",
+            summary: "git add -A + git commit -m <message> across the selected repos (stages tracked AND untracked; \"nothing to commit\" is a no-op). Never amends or rewrites history, and never records another checkout (an agent's worktree) as a gitlink. Commits the main checkout only; add worktrees: true to also commit linked worktrees' files on their own branches. Pair with push to finish a cross-repo change. Requires selector and message. Executing needs --allow-writes AND confirm:true; dry_run:true previews the target set with neither.",
         },
         ActionDef {
             verb: "stash",

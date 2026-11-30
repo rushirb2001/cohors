@@ -31,6 +31,18 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.10] — 2026-11-30
+
+### Changed
+
+- An agent's `push` and `commit` (over MCP, and in the browser) act on main
+  checkouts only, unless the call passes `worktrees: true`: publishing an
+  agent's branch is a step the caller opts into, not a side effect. Without
+  it, the result and the dry run say what was left in each worktree and how
+  to include it; a worktree listed as its own row is left alone the same way.
+  The terminal (`cohors push`, `cohors commit` and the dashboard) still
+  reaches worktrees, after naming them and asking.
+
 ## [0.9.9] — 2026-11-30
 
 ### Fixed

@@ -111,10 +111,20 @@ pub fn no_targets() -> Value {
     })
 }
 
+/// Whether a push or commit call asked to reach the repos' linked worktrees
+/// too (`worktrees: true`). Off unless asked: publishing an agent's branch
+/// is a step an agent's caller opts into, not a side effect of `push`.
+pub fn includes_worktrees(args: &Value) -> bool {
+    args.get("worktrees")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// A `dry_run` preview: the exact target set + the action, with no side effects.
-pub fn dry_run_preview(action: Value, targets: &[RepoSnapshot]) -> Value {
-    // A push or a commit also acts in each repo's linked worktrees; the
-    // preview names what it would do there, so nothing moves unseen.
+pub fn dry_run_preview(action: Value, targets: &[RepoSnapshot], worktrees: bool) -> Value {
+    // A push or a commit can also act in each repo's linked worktrees (with
+    // `worktrees: true`); the preview names what it would do there, or what
+    // it leaves, so nothing moves unseen and nothing is missed unseen.
     let verb = if action == json!("push") {
         "push"
     } else if action.get("commit").is_some() {
@@ -126,9 +136,9 @@ pub fn dry_run_preview(action: Value, targets: &[RepoSnapshot]) -> Value {
         .iter()
         .map(|s| {
             let mut row = json!({ "repo": s.id.0, "name": s.name, "path": s.path });
-            let worktrees = crate::git::worktree_preview(verb, &s.worktrees);
-            if !worktrees.is_empty() {
-                row["worktrees"] = json!(worktrees);
+            let lines = crate::git::worktree_preview(verb, &s.worktrees, worktrees);
+            if !lines.is_empty() {
+                row["worktrees"] = json!(lines);
             }
             row
         })
@@ -186,7 +196,7 @@ pub fn git_action(
     // a caller can preview the exact target set (even on a read-only surface) for
     // a human to approve, then enable the tier and act.
     if is_dry_run(args) {
-        return Ok(dry_run_preview(action, &targets));
+        return Ok(dry_run_preview(action, &targets, includes_worktrees(args)));
     }
     authorize()?;
     // Per-repo ops fan out on the shared bounded pool (order preserved), so a
