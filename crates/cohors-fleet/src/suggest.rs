@@ -70,13 +70,7 @@ pub fn suggestions(
     // The same conversations guide the step about work in worktrees, so what
     // `next` says about it is what `cohors options` says.
     let bundle = crate::launchpad_bundle(snapshots, launchpad_home);
-    let overview = cohors_core::overview::overview_with_sessions(
-        snapshots,
-        &bundle.entries,
-        &bundle.board,
-        &sessions,
-        now,
-    );
+    let overview = crate::overview_from(snapshots, &bundle.entries, &bundle.board, &sessions, now);
     let list = cohors_core::suggest::suggest(&overview, &sessions, here, now, limit);
     Suggestions {
         overview,

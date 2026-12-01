@@ -58,8 +58,7 @@ pub fn live_view(
     let sessions = user_home
         .map(|home| crate::agent_sessions(snapshots, home, now))
         .unwrap_or_default();
-    let overview =
-        cohors_core::overview::overview_with_sessions(snapshots, entries, board, &sessions, now);
+    let overview = crate::overview_from(snapshots, entries, board, &sessions, now);
     let list = cohors_core::suggest::suggest(&overview, &sessions, here, now, LIVE_SUGGESTIONS);
     let suggestions = pair_sessions(list, &sessions, &overview);
     LiveView {

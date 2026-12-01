@@ -31,6 +31,26 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.18] — 2026-12-01
+
+### Fixed
+
+- Every surface now builds its overview through one function in `cohors-fleet`
+  (`overview_from`, which takes the agents' conversations as an argument), so a
+  worktree is guided the same way everywhere: with a conversation on disk, the
+  dashboard, `cohors overview`, `cohors next`, `cohors scan`, the MCP tools, the
+  web page and the live feed the editor extension reads all say "hand it back"
+  with the same `cohors handback` command, and without one they all say "save".
+  The leftover session-less call (the one ranking which conversation to resume,
+  and the sample fleet's) went through it too.
+- A test now fails the build if any front-end or fleet code calls
+  `cohors_core::overview` itself, and the real binary is run on a made-up fleet
+  whose worktree has a conversation to require the overview, the live feed, the
+  MCP `overview` tool, `next` and `scan` to agree. That guard reads all of each
+  file that ships: a `#[cfg(test)] mod name;` line (which points at another
+  file) used to cut the scan off, hiding most of the binary's `main.rs`, and now
+  only an inline test module ends it.
+
 ## [0.9.17] — 2026-12-01
 
 ### Fixed

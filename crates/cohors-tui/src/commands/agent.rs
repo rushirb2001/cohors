@@ -426,7 +426,11 @@ fn ranked_sessions(
         return Vec::new();
     };
     let sessions = cohors_fleet::agent_sessions(fleet, home.as_std_path(), now);
-    let overview = cohors_fleet::overview(fleet, lp::launchpad_home().as_deref(), now);
+    // The ranking reads the overview a surface would show, so it is built the
+    // one way every surface builds it, from the conversations just read.
+    let bundle = cohors_fleet::launchpad_bundle(fleet, lp::launchpad_home().as_deref());
+    let overview =
+        cohors_fleet::overview_from(fleet, &bundle.entries, &bundle.board, &sessions, now);
     let here = repo.and_then(|(_, root, _)| cohors_fleet::repo_containing(fleet, root));
     cohors_core::suggest::rank_sessions(&sessions, &overview, here.as_deref(), here.is_some(), now)
         .into_iter()

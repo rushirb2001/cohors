@@ -2529,3 +2529,227 @@ fn leftovers_is_in_the_help_and_changes_nothing() {
     assert_eq!(git_out(&agent, &["log", "-1", "--format=%H"]), before);
     assert!(agent.exists());
 }
+
+// ----- one guide, every surface --------------------------------------------------
+//
+// The options engine decides what to do with work waiting in a worktree, and it
+// hands the work back to an agent only when it is given the agent's
+// conversation. Every surface builds its overview through `cohors-fleet`, so the
+// conversation is always given. This runs the real binary on a made-up fleet
+// whose worktree has a Claude conversation on disk (HOME is a temp folder) and
+// requires the surfaces that can be driven from a test to say one thing: the
+// overview, the live feed the editor extension and the web page read (`watch`),
+// the MCP `overview` tool, `next`, and the `scan` report. The dashboard, the
+// start screen and the web server's route are built by the same fleet functions
+// (a test in cohors-fleet fails the build when any front-end builds an overview
+// another way) and are compared in their own crates' tests.
+
+/// An agent's worktree that holds one file nobody has committed, last written
+/// an hour ago, with a commit nobody pushed: work left behind, quiet.
+fn repo_with_a_quiet_dirty_worktree_and_a_commit(base: &Path) -> (PathBuf, PathBuf) {
+    let (repo, agent) = repo_with_left_behind_worktree(base);
+    std::fs::write(agent.join("wip.txt"), "unfinished").unwrap();
+    age_file(&agent.join("wip.txt"), 3600);
+    (repo, agent)
+}
+
+/// Make every conversation file under `home` look an hour old: an agent that
+/// was last heard from an hour ago is not still working.
+fn age_conversations(home: &Path) {
+    let projects = home.join(".claude/projects");
+    for folder in std::fs::read_dir(projects).unwrap().flatten() {
+        for file in std::fs::read_dir(folder.path()).unwrap().flatten() {
+            age_file(&file.path(), 3600);
+        }
+    }
+}
+
+/// What every surface says about the fleet in `root`, read with the agents'
+/// conversations looked for under `home`.
+struct Surfaces {
+    /// `cohors overview --json`.
+    overview: serde_json::Value,
+    /// The first line of `cohors watch --json`: what the editor extension reads.
+    watch: serde_json::Value,
+    /// The MCP `overview` tool.
+    mcp: serde_json::Value,
+    /// `cohors next --json`.
+    next: serde_json::Value,
+    /// The text `cohors scan` prints to a person.
+    scan: String,
+}
+
+impl Surfaces {
+    fn read(home: &Path, root: &Path) -> Self {
+        let json = |args: &[&str]| -> serde_json::Value {
+            let out = isolated(home, root, args).assert().success();
+            serde_json::from_str(&stdout_of(&out)).expect("JSON")
+        };
+        let scan = isolated(home, root, &["scan", "--report"])
+            .assert()
+            .success();
+        Surfaces {
+            overview: json(&["overview", "--json"]),
+            watch: watch_first_line(home, root),
+            mcp: mcp_overview(home, root),
+            next: json(&["next", "--json"]),
+            scan: stdout_of(&scan),
+        }
+    }
+
+    /// The steps each surface lists under "do next" (title, why and what to
+    /// run), which carry the worktree guidance.
+    fn actions(&self) -> [(&'static str, &serde_json::Value); 3] {
+        [
+            ("overview", &self.overview["actions"]),
+            ("watch", &self.watch["overview"]["actions"]),
+            ("mcp", &self.mcp["actions"]),
+        ]
+    }
+
+    /// The guide of the one step about work in worktrees, per surface.
+    fn guides(&self) -> Vec<(&'static str, serde_json::Value)> {
+        self.actions()
+            .into_iter()
+            .map(|(name, actions)| {
+                let guide = actions
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["kind"] == "worktrees")
+                    .unwrap_or_else(|| panic!("{name}: no step about worktrees: {actions}"))
+                    ["guide"]
+                    .clone();
+                (name, guide)
+            })
+            .collect()
+    }
+}
+
+/// The first line `cohors watch --json` prints (the fleet as first read), then
+/// the process is stopped.
+fn watch_first_line(home: &Path, root: &Path) -> serde_json::Value {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("cohors"))
+        .args(["watch", "--json", "--config"])
+        .arg(empty_config(home))
+        .arg("--root")
+        .arg(root)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("XDG_CACHE_HOME", home)
+        .env("COHORS_NO_UPDATE", "1")
+        .env_remove("COHORS_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("cohors starts");
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(std::time::Duration::from_secs(60));
+    let _ = child.kill();
+    let _ = child.wait();
+    let line = line.expect("watch printed a line for the fleet it read");
+    serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"))
+}
+
+/// What the MCP server's `overview` tool returns for `root`, over stdio.
+fn mcp_overview(home: &Path, root: &Path) -> serde_json::Value {
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"overview","arguments":{}}}"#,
+    ];
+    let out = isolated(home, root, &["mcp"])
+        .write_stdin(requests.join("\n") + "\n")
+        .assert()
+        .success();
+    let reply = stdout_of(&out)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["id"] == 2)
+        .expect("a reply to the overview call");
+    let text = reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no text in {reply}"));
+    serde_json::from_str(text).expect("the tool returns JSON")
+}
+
+#[test]
+fn every_surface_guides_a_worktree_the_same_way_with_its_conversation() {
+    let base = TempDir::new().unwrap();
+    let (_repo, agent) = repo_with_a_quiet_dirty_worktree_and_a_commit(base.path());
+    let home = TempDir::new().unwrap();
+    claude_session_in(home.path(), &agent);
+    age_conversations(home.path());
+
+    let found = Surfaces::read(home.path(), base.path());
+
+    // With the conversation on disk, every surface says "hand it back", the
+    // one command that shows the request, and not "commit and push".
+    let guides = found.guides();
+    for (name, guide) in &guides {
+        assert_eq!(guide["kind"], "hand_back", "{name}: {guide}");
+        assert_eq!(guide["command"], "cohors handback api/agent-a", "{name}");
+        assert_eq!(
+            guide["args"],
+            serde_json::json!(["handback", "api/agent-a"])
+        );
+        assert_eq!(guide["target"], "api/agent-a", "{name}");
+    }
+    // The same step, word for word, wherever it is read.
+    for (name, actions) in found.actions() {
+        assert_eq!(actions, &found.overview["actions"], "{name}");
+    }
+    // `next` leads with the same command, and so does the live feed.
+    assert_eq!(
+        found.next["suggestions"][0]["command"], "cohors handback api/agent-a",
+        "{}",
+        found.next
+    );
+    assert_eq!(
+        found.watch["suggestions"][0]["command"], found.next["suggestions"][0]["command"],
+        "the live feed ranks what `next` ranks"
+    );
+    // The report a person reads names it too.
+    assert!(
+        found.scan.contains("cohors handback api/agent-a"),
+        "{}",
+        found.scan
+    );
+    assert!(
+        !found.scan.contains("cohors push api/agent-a"),
+        "{}",
+        found.scan
+    );
+}
+
+#[test]
+fn every_surface_agrees_when_no_conversation_is_found_too() {
+    let base = TempDir::new().unwrap();
+    let (_repo, _agent) = repo_with_a_quiet_dirty_worktree_and_a_commit(base.path());
+    // A home with no agent conversations in it.
+    let home = TempDir::new().unwrap();
+
+    let found = Surfaces::read(home.path(), base.path());
+
+    // Nobody to hand it back to: the engine's own answer, the same everywhere.
+    let guides = found.guides();
+    for (name, guide) in &guides {
+        assert_eq!(guide["kind"], "save", "{name}: {guide}");
+        assert_eq!(guide, &guides[0].1, "{name}");
+    }
+    for (name, actions) in found.actions() {
+        assert_eq!(actions, &found.overview["actions"], "{name}");
+    }
+    let command = guides[0].1["command"].as_str().unwrap();
+    assert!(!command.contains("handback"), "{command}");
+    assert!(found.scan.contains(command), "{}", found.scan);
+}

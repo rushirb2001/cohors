@@ -391,7 +391,8 @@ pub(crate) fn seed_demo(app: &mut App, now: i64) {
     // The sample launchpad's entry ids match the sample fleet's repo ids
     // (a core test pins that), so the overview joins them directly.
     let (entries, board) = cohors_core::launchpad::demo();
-    let overview = cohors_core::overview(&repos, &entries, &board, now);
+    // Sample data has no agent conversations on disk to read: none, by design.
+    let overview = cohors_fleet::overview_from(&repos, &entries, &board, &[], now);
     app.set_repos(repos);
     app.set_overview(overview, entries);
     app.scanned_at = Some(now);

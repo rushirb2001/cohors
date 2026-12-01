@@ -558,15 +558,7 @@ fn overview_of(
     user_home: Option<&std::path::Path>,
     now: i64,
 ) -> cohors_core::Overview {
-    let launchpad = reading.launchpad();
-    let sessions = cohors_fleet::sessions_for_guidance(reading.snapshots(), user_home, now);
-    cohors_core::overview::overview_with_sessions(
-        reading.snapshots(),
-        &launchpad.entries,
-        &launchpad.board,
-        &sessions,
-        now,
-    )
+    cohors_fleet::overview_in(reading.snapshots(), reading.launchpad(), user_home, now)
 }
 
 /// `GET /api/next` — the suggestions: what to pick up, with the command that
@@ -1024,6 +1016,20 @@ mod tests {
         };
         let served = overview_of(&reading, Some(home.path()), NOW);
         let cli = cohors_fleet::overview_with_sessions(&fleet, None, Some(home.path()), NOW);
+        // Not only the guide: the page's whole model is the CLI's, and the live
+        // payload `/api/next` and the editor extension read (built from the same
+        // reading, with the conversations it found) carries the same overview.
+        assert_eq!(served, cli);
+        let launchpad = reading.launchpad();
+        let live = cohors_fleet::live_view(
+            &fleet,
+            &launchpad.entries,
+            &launchpad.board,
+            None,
+            Some(home.path()),
+            NOW,
+        );
+        assert_eq!(served, live.overview);
         assert_eq!(guide(&served), guide(&cli));
         assert_eq!(
             guide(&served).kind,

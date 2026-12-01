@@ -32,7 +32,8 @@ pub use leftovers::leftovers;
 pub use message::{draft_messages, message_basis};
 pub use options::{note_ignored_files, options_report, sessions_for_guidance, sessions_of};
 pub use overview::{
-    LaunchpadBundle, fleet_commits, launchpad_bundle, overview, overview_with_sessions,
+    LaunchpadBundle, fleet_commits, launchpad_bundle, overview_from, overview_in,
+    overview_with_sessions,
 };
 pub use scanner::{Discovery, FleetError, Scanner};
 pub use suggest::{Suggestions, agent_sessions, repo_containing, suggestions};

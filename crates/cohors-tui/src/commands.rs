@@ -1153,13 +1153,7 @@ fn scan_report(
 
     // The scan needs no launchpad: tasks have their own report. It does take
     // the agents' conversations: they decide what a worktree's step says.
-    let overview = cohors_core::overview::overview_with_sessions(
-        snaps,
-        &[],
-        &Default::default(),
-        sessions,
-        now,
-    );
+    let overview = cohors_fleet::overview_from(snaps, &[], &Default::default(), sessions, now);
     let risky: Vec<&cohors_core::RepoLine> = overview.at_risk().collect();
     let look: Vec<&cohors_core::RepoLine> = overview
         .repos
