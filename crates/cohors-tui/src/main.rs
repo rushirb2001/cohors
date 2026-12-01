@@ -125,6 +125,7 @@ fn main() -> anyhow::Result<()> {
                 | Command::Stash { .. }
                 | Command::RemoveWorktree { .. }
                 | Command::Options { .. }
+                | Command::Leftovers { .. }
                 | Command::Run { .. }
                 | Command::Launchpad { .. }
                 | Command::Next { .. }
@@ -231,6 +232,7 @@ fn main() -> anyhow::Result<()> {
             a.yes,
         ),
         Some(Command::Options { target, json }) => commands::options::run(&cli, target, *json),
+        Some(Command::Leftovers { json }) => commands::leftovers::run(&cli, *json),
         Some(Command::Run {
             action,
             command,

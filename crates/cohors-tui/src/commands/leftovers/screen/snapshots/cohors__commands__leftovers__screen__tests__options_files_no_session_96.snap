@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Options                                                                      4 choices   │
+│   Claude  api/a  a  2h                                                                       │
+│   3 uncommitted files                                                                        │
+│   ▸ 1  Save: commit and push  recommended                                                    │
+│        3 uncommitted files in worktree a are only on this disk; commit them and push the     │
+│        branch                                                                                │
+│     2  Save and remove the worktree                                                          │
+│        commit and push everything, then the worktree has nothing left to hold                │
+│     3  Stash the changes                                                                     │
+│        park the changes to tracked files in the stash; nothing is thrown away                │
+│     4  Open it and look first                                                                │
+│        look at the changes first                                                             │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                          ╭─────────────────╮ ╭───────────╮   │
+│                                                          │ ⏎ enter  choose │ │ esc  back │   │
+│                                                          ╰─────────────────╯ ╰───────────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

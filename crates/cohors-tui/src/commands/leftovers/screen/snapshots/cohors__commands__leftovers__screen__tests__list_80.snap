@@ -1,0 +1,27 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 80)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│   ▤ Leftovers                                 agents left work in 4 places   │
+│   Left behind by agents  4                                                   │
+│   ▸ Claude web-app worktree-cart-drawer   3h  4 files  2 commits             │
+│     Cursor api     cursor/ui-polish       1d  1 commit  not pushed           │
+│     Codex  api     (fix-auth)             2d  1 file  not pushed             │
+│     git    web-app spike/old              1w  nothing left, stale            │
+│                                                                              │
+│   Only on this laptop  2                                                     │
+│            notes   main                   2w  no remote                      │
+│            scratch main                   3w  2 files  no remote             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│   Looked in ~/code, ~/work: 41 repos, 212 ms                                 │
+│                                                                              │
+│   ────────────────────────────────────────────────────────────────────────── │
+│   enter see changes   c options   a clear all   d dashboard   q quit         │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

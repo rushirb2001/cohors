@@ -1166,3 +1166,172 @@ fn snapshot_lists_all_local_branches() {
     // No remote → no per-branch upstream.
     assert!(!main.has_upstream);
 }
+
+// ----- what a checkout holds (the leftovers screen's changes view) ---------
+
+/// The changes view lists the very commits the worktree's `unpushed` count was
+/// about, and the uncommitted files with their line counts. A commit the
+/// remote already has, or one the main checkout holds, is not listed.
+#[test]
+fn a_worktrees_changes_are_its_unpushed_commits_and_its_uncommitted_files() {
+    let tmp = TempDir::new().unwrap();
+    let work = repo_with_remote(tmp.path());
+    git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            ".claude/worktrees/agent-a",
+            "-b",
+            "worktree-agent-a",
+        ],
+    );
+    let agent = work.join(".claude/worktrees/agent-a");
+    write(&agent, "one.txt", "1\n");
+    git(&agent, &["add", "."]);
+    git(&agent, &["commit", "-q", "-m", "first agent commit"]);
+    write(&agent, "two.txt", "2\n");
+    git(&agent, &["add", "."]);
+    git(&agent, &["commit", "-q", "-m", "second agent commit"]);
+    // Uncommitted: a tracked file edited (one line added, one removed) and a
+    // new file of three lines.
+    write(&agent, "one.txt", "changed\n");
+    write(&agent, "new.txt", "a\nb\nc\n");
+
+    let path = Utf8PathBuf::from_path_buf(agent.clone()).unwrap();
+    let changes = cohors_git::checkout_changes(&path, true);
+    let summaries: Vec<&str> = changes.commits.iter().map(|c| c.summary.as_str()).collect();
+    // Newest first, and not the commit the remote (and the main checkout) has.
+    assert_eq!(summaries, ["second agent commit", "first agent commit"]);
+    assert_eq!(changes.more_commits, 0);
+    assert!(!changes.no_remote);
+
+    let by_path = |name: &str| changes.files.iter().find(|f| f.path == name).unwrap();
+    assert_eq!(changes.files.len(), 2, "{:?}", changes.files);
+    assert_eq!(by_path("new.txt").letter(), '?');
+    assert_eq!(
+        (by_path("new.txt").added, by_path("new.txt").removed),
+        (3, 0)
+    );
+    assert_eq!(by_path("one.txt").letter(), 'M');
+    assert_eq!(
+        (by_path("one.txt").added, by_path("one.txt").removed),
+        (1, 1)
+    );
+    // By path, so the screen's order never shuffles.
+    assert_eq!(changes.files[0].path, "new.txt");
+
+    // The count the model made and the list agree.
+    let snap = snapshot_repo(&repo_ref(&work), COMMIT_TS);
+    assert_eq!(snap.worktrees[0].unpushed as usize, changes.commits.len());
+    assert_eq!(
+        snap.worktrees[0].status.total() as usize,
+        changes.files.len()
+    );
+}
+
+/// Without a remote there is no "not pushed": every commit is only here, so the
+/// newest are listed and the view says so.
+#[test]
+fn a_repository_with_no_remote_lists_its_newest_commits() {
+    let tmp = TempDir::new().unwrap();
+    let work = tmp.path().join("scratch");
+    init_repo_with_commit(&work, "a.txt", "1", "the only commit");
+    let path = Utf8PathBuf::from_path_buf(work).unwrap();
+    let changes = cohors_git::checkout_changes(&path, false);
+    assert!(changes.no_remote);
+    assert_eq!(changes.commits.len(), 1);
+    assert_eq!(changes.commits[0].summary, "the only commit");
+    assert!(changes.files.is_empty());
+}
+
+/// A folder that is not a repository reads as nothing, never a panic.
+#[test]
+fn a_folder_that_is_not_a_repository_has_no_changes() {
+    let tmp = TempDir::new().unwrap();
+    let path = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+    assert_eq!(
+        cohors_git::checkout_changes(&path, true),
+        cohors_core::CheckoutChanges::default()
+    );
+    assert_eq!(
+        cohors_git::file_patch(&path, "a.txt", 100),
+        (String::new(), false)
+    );
+}
+
+/// The list is capped (200 files, sorted by path) and only the listed files
+/// are read for their line counts, so a worktree with thousands of untracked
+/// files cannot stall the screen. The rest are counted in `more_files`.
+#[test]
+fn a_checkout_with_very_many_files_lists_a_capped_set_and_counts_the_rest() {
+    let tmp = TempDir::new().unwrap();
+    let work = tmp.path().join("repo");
+    init_repo_with_commit(&work, "a.txt", "old\n", "c1");
+    // 205 new files "f000.txt" .. "f204.txt", two lines each.
+    for n in 0..205 {
+        write(&work, &format!("f{n:03}.txt"), "x\ny\n");
+    }
+    let path = Utf8PathBuf::from_path_buf(work).unwrap();
+    let changes = cohors_git::checkout_changes(&path, false);
+    assert_eq!(changes.files.len(), 200);
+    assert_eq!(changes.more_files, 5);
+    // The listed files carry their counts, the ones past the cap are not listed.
+    assert!(
+        changes.files.iter().all(|f| f.added == 2),
+        "{:?}",
+        changes.files.iter().find(|f| f.added != 2)
+    );
+    assert!(!changes.files.iter().any(|f| f.path == "f204.txt"));
+}
+
+/// One file's diff: only that file, new files with their whole content, capped
+/// on a char boundary, and a secret's contents are never read out.
+#[test]
+fn a_files_diff_is_that_file_alone_and_never_a_secrets() {
+    let tmp = TempDir::new().unwrap();
+    let work = tmp.path().join("repo");
+    init_repo_with_commit(&work, "a.txt", "old\n", "c1");
+    write(&work, "a.txt", "new\n");
+    write(&work, "b.txt", "brand new\n");
+    write(&work, ".env", "TOKEN=hunter2\n");
+    let path = Utf8PathBuf::from_path_buf(work).unwrap();
+
+    let (patch, cut) = cohors_git::file_patch(&path, "a.txt", 10_000);
+    assert!(!cut);
+    assert!(patch.contains("-old") && patch.contains("+new"), "{patch}");
+    assert!(
+        !patch.contains("brand new"),
+        "only the file asked for: {patch}"
+    );
+
+    // A new file shows its whole content as added.
+    let (patch, _) = cohors_git::file_patch(&path, "b.txt", 10_000);
+    assert!(patch.contains("+brand new"), "{patch}");
+
+    // A secret is named by the list but its contents are never in a diff.
+    let (patch, _) = cohors_git::file_patch(&path, ".env", 10_000);
+    assert!(patch.is_empty(), "{patch}");
+    let changes = cohors_git::checkout_changes(&path, false);
+    let env = changes.files.iter().find(|f| f.path == ".env").unwrap();
+    assert!(env.hidden);
+    // Its contents are not read even to count lines: the counts stay at 0.
+    assert_eq!((env.added, env.removed), (0, 0), "{env:?}");
+    assert!(
+        !changes
+            .files
+            .iter()
+            .find(|f| f.path == "a.txt")
+            .unwrap()
+            .hidden
+    );
+
+    // A cap cuts the patch and says so.
+    let (patch, cut) = cohors_git::file_patch(&path, "a.txt", 12);
+    assert!(cut && patch.len() <= 12, "{patch:?}");
+
+    // A path is matched literally: a glob picks nothing.
+    let (patch, _) = cohors_git::file_patch(&path, "*.txt", 10_000);
+    assert!(patch.is_empty(), "{patch}");
+}

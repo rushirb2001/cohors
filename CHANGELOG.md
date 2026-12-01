@@ -31,6 +31,44 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.13] — 2026-12-01
+
+### Added
+
+- `cohors leftovers` shows what coding agents left behind, on one screen: every
+  worktree an agent left work in (or nothing in, so it can go), with who made
+  it (Claude, Codex, Cursor or plain git), its repository and branch, how old it
+  is and what it holds (`4 files  2 commits`, `1 file  not pushed`, `nothing
+  left, stale`), and under it the repositories whose commits are only on this
+  laptop. The title bar says how many places agents left work in, and the foot
+  says where cohors looked and how long it took.
+- `enter` on a place shows what is in it: the commits no remote has and the
+  files nobody committed with their added and removed lines, and `enter` on a
+  file shows its diff. A file that looks like a secret is named, never shown.
+- `c` lists the options for a place (the very list `cohors options` gives,
+  recommended first, each with its why). `enter` on one opens a confirmation
+  that lists its exact steps, the commit message (editable with `m`) and what it
+  can change; `y` runs the steps in order through the same action layer as every
+  other surface. Each step reads the checkout again just before it acts, and a
+  step that does not finish stops the rest, so a worktree is never removed after
+  a save that did not happen.
+- "Hand it back to your agent" is on the list when a Claude Code or Codex
+  conversation is waiting in that place. For now its confirmation shows the
+  command that resumes the conversation, for you to run yourself; cohors does
+  not launch it or copy anything.
+- `a` clears all: one confirmation lists each place's recommended option and its
+  steps, then runs them and reports each place as ok, skipped (with why) or
+  failed. It never hands work back, opens anything or touches work an agent may
+  still be writing; those are left for you and say so.
+- A bare `cohors` opens this screen first when agents left something that nobody
+  is writing in right now, and the dashboard as before when not. It looks at
+  the disk as it is at that moment (not at what the last session cached), so
+  work an agent left since you last used cohors opens it on the very next
+  launch, including with `--no-cache` and after the first-run or `--root`
+  launch screen. `l` opens it from the dashboard (it shows under "Work at risk"
+  and in `?`). With `--report` or no colour the same list prints as text; piped
+  or with `--json` as JSON.
+
 ## [0.9.12] — 2026-12-01
 
 ### Added

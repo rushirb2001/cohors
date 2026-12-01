@@ -117,6 +117,72 @@ pub struct RepoChanges {
     pub truncated: bool,
 }
 
+/// One uncommitted file of a checkout, with how much of it changed. What the
+/// leftovers screen lists under "Files not committed".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    /// A short porcelain-style status, as in [`ChangedFile::status`].
+    pub status: String,
+    /// The path, relative to the checkout's root.
+    pub path: String,
+    /// Lines added and removed (an untracked file counts all its lines as
+    /// added). Both are 0 for a binary file.
+    pub added: u32,
+    pub removed: u32,
+    /// Git treats it as binary, so there are no line counts.
+    pub binary: bool,
+    /// It looks like a secret (`.env`, key material): the file is named, but
+    /// its contents are never shown, in a diff or anywhere else.
+    pub hidden: bool,
+}
+
+impl FileChange {
+    /// The one letter that says what happened to the file: `M`odified,
+    /// `A`dded, `D`eleted, `R`enamed, `T`ypechange, `U`nmerged, or `?` for a
+    /// file git is not tracking yet. The index half of the status wins when
+    /// there is one (a staged change is the more settled of the two).
+    pub fn letter(&self) -> char {
+        let (index, worktree) = (self.index_char(), self.worktree_char());
+        if self.status.starts_with("??") {
+            '?'
+        } else if index != ' ' {
+            index
+        } else if worktree != ' ' {
+            worktree
+        } else {
+            '?'
+        }
+    }
+
+    fn index_char(&self) -> char {
+        self.status.chars().next().unwrap_or(' ')
+    }
+
+    fn worktree_char(&self) -> char {
+        self.status.chars().nth(1).unwrap_or(' ')
+    }
+}
+
+/// What one checkout holds that exists nowhere else: the commits no remote
+/// has and the files nobody committed. Read by `cohors-git` for the leftovers
+/// screen's "changes" view; pure data here, so it is WASM-safe.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutChanges {
+    /// Commits on no remote, newest first, capped (see `more_commits`). For a
+    /// checkout whose repository has no remote at all this is its newest
+    /// commits instead: all of them live only on this machine.
+    pub commits: Vec<CommitMeta>,
+    /// How many more such commits there are beyond `commits`.
+    pub more_commits: u32,
+    /// Uncommitted files, by path, capped (see `more_files`).
+    pub files: Vec<FileChange>,
+    /// How many more uncommitted files there are beyond `files`.
+    pub more_files: u32,
+    /// The repository has no remote, so `commits` is "the latest" and not
+    /// "the ones not pushed".
+    pub no_remote: bool,
+}
+
 /// One local branch in the drill-in: its name and how it stands against its
 /// own upstream — so "which branch has unpushed work" is visible per branch,
 /// not just for HEAD.
@@ -179,5 +245,31 @@ mod tests {
             assert!(!file(code).is_staged(), "{code} should not read staged");
         }
         assert!(!file("A ").is_conflicted());
+    }
+
+    fn change(status: &str) -> FileChange {
+        FileChange {
+            status: status.to_string(),
+            path: "src/lib.rs".to_string(),
+            added: 0,
+            removed: 0,
+            binary: false,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn a_file_change_is_told_by_one_letter() {
+        // Untracked is a question mark, never an `A`.
+        assert_eq!(change("??").letter(), '?');
+        // The staged half wins over the unstaged one.
+        assert_eq!(change("A ").letter(), 'A');
+        assert_eq!(change("RM").letter(), 'R');
+        assert_eq!(change(" M").letter(), 'M');
+        assert_eq!(change(" D").letter(), 'D');
+        assert_eq!(change("UU").letter(), 'U');
+        // An empty or blank status still says something, never panics.
+        assert_eq!(change("").letter(), '?');
+        assert_eq!(change("  ").letter(), '?');
     }
 }

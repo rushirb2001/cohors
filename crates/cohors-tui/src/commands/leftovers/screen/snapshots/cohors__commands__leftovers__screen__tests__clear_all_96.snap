@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Clear all                                                 agents left work in 4 places   │
+│   2 of 4 items run. Each runs its recommended option; a step that does not finish stops      │
+│   the rest of that item.                                                                     │
+│                                                                                              │
+│   Will run                                                                                   │
+│   api/cursor-ui  Push the commits                                                            │
+│     1 push            1 commit on cursor/ui-polish to its remote (a new branch is published, │
+│                       nothing is forced)                                                     │
+│   web-app/old-spike  Remove the worktree                                                     │
+│     1 remove_worktree the folder /home/me/code/web-app-old-spike (git worktree remove; its   │
+│                       branch stays; ignored build folders go with it, and it is refused      │
+│                       while it holds other ignored files such as .env)                       │
+│                                                                                              │
+│   Left for you                                                                               │
+│                                                                                              │
+│   ↓ 4 more below                                                                             │
+│                                                                                              │
+│                                                            ╭───────────────────╮ ╭───────╮   │
+│                                                            │ y  yes, clear all │ │ n  no │   │
+│                                                            ╰───────────────────╯ ╰───────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

@@ -259,6 +259,9 @@ pub enum Cmd {
     CopyStandup,
     /// Open the launchpad view (read every repo's `.cohors/` contribution).
     OpenLaunchpad,
+    /// Open the leftovers screen: what coding agents left behind, with the
+    /// options for each place (it takes the whole terminal, like `lazygit`).
+    OpenLeftovers,
     /// Run the typed command across the target repos.
     RunCommand,
     /// Copy the focused repo's command output to the clipboard.
@@ -1175,6 +1178,9 @@ impl App {
             // from the cards that summarise them.
             KeyCode::Char('s') => return Some(self.open_standup()),
             KeyCode::Char('t') => return Some(self.open_launchpad()),
+            // What agents left behind opens from anywhere too: it is about
+            // the whole fleet, not the repository under the cursor.
+            KeyCode::Char('l') => return Some(Cmd::OpenLeftovers),
             // Fetching everything and copying the standup are about the
             // whole fleet, so they do not depend on where the cursor is.
             KeyCode::Char('F') => self.request_fetch_all(),
@@ -2716,6 +2722,26 @@ mod tests {
         let mut app = demo_app();
         assert_eq!(app.on_key(key('t')), Cmd::OpenLaunchpad);
         assert_eq!(app.mode, Mode::Launchpad);
+    }
+
+    /// What agents left behind is about the whole fleet, so `l` opens it from
+    /// every card and from the detail view, without moving the dashboard's own
+    /// state: the screen takes the terminal and gives it back.
+    #[test]
+    fn l_opens_the_leftovers_screen_from_anywhere_and_changes_nothing_here() {
+        let mut app = demo_app();
+        for card in Card::ALL {
+            app.focus = card;
+            assert_eq!(app.on_key(key('l')), Cmd::OpenLeftovers, "{card:?}");
+            assert_eq!(app.mode, Mode::Normal, "the dashboard stays as it was");
+        }
+        app.screen = Screen::Repos;
+        assert_eq!(app.on_key(key('l')), Cmd::OpenLeftovers);
+        // While typing a filter or a command it is just a letter.
+        app.screen = Screen::Overview;
+        app.mode = Mode::Filter;
+        assert_eq!(app.on_key(key('l')), Cmd::None);
+        assert_eq!(app.filter, "l");
     }
 
     #[test]

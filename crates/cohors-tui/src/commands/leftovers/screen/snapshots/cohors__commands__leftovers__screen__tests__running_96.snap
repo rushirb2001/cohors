@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Working                                                                                  │
+│   Clear all  2 of 4 finished                                                                 │
+│                                                                                              │
+│   skipped  web-app/cart-drawer  Hand back to Claude                                          │
+│   |        api/cursor-ui  Push the commits                                                   │
+│   skipped  api/fix-auth  Open it and look first                                              │
+│   |        web-app/old-spike  Remove the worktree                                            │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│   steps run in order, and one that does not finish stops the rest                            │
+│                                                                                              │
+│                                                                                              │
+│   Working…                                                                                   │
+│                                                                                              │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

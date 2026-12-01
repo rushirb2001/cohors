@@ -22,7 +22,7 @@ expression: "render_to_string(&app, 120, 50)"
 ╰─  ⏎  do the hi║    :                  command line (:fetch :pull :push :commit :sort …)              ║───────────────╯
                 ║    !                  run a shell command in the marked repositories                 ║                
 ╭─  2  ▲ Work at║    /                  filter the repository table by name                            ║───────────────╮
-│  RISK  legacy-║    s  t               the standup / the launchpad (tasks and flows)                  ║               │
+│  RISK  legacy-║    s  t  l            the standup / the launchpad / what agents left behind          ║               │
 │  WARN  payment║    F  Y               fetch every repository / copy the standup as markdown          ║      2h  Push │
 │  WARN  web-app║    r  R  ?  q         rescan / restart into an installed update / this help / quit   ║     20m  Pull │
 ╰───────────────║                                                                                      ║───────────────╯

@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Options                                                                      2 choices   │
+│   Claude  api/e  e  1w                                                                       │
+│   nothing left to save                                                                       │
+│   ▸ 1  Remove the worktree  recommended                                                      │
+│        everything in it is already on a remote and nothing is uncommitted                    │
+│     2  Open it and look first                                                                │
+│        look at it before it goes                                                             │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                          ╭─────────────────╮ ╭───────────╮   │
+│                                                          │ ⏎ enter  choose │ │ esc  back │   │
+│                                                          ╰─────────────────╯ ╰───────────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

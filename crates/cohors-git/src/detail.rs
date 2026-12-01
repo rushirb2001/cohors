@@ -8,7 +8,9 @@
 //! any section that can't be read is left empty and we continue — never a panic.
 
 use camino::Utf8Path;
-use cohors_core::{BranchInfo, ChangedFile, CommitMeta, RepoChanges, RepoDetail};
+use cohors_core::{
+    BranchInfo, ChangedFile, CheckoutChanges, CommitMeta, FileChange, RepoChanges, RepoDetail,
+};
 
 /// Number of recent commits to surface in the detail view, newest first.
 const RECENT_COMMITS_LIMIT: usize = 15;
@@ -85,11 +87,21 @@ pub fn working_tree_patch(path: &Utf8Path, max_bytes: usize) -> (Option<String>,
 /// Best-effort: an unreadable diff yields an empty string.
 #[cfg(feature = "git2-fallback")]
 fn worktree_patch(repo: &git2::Repository, max_bytes: usize) -> (String, bool) {
+    patch_of(repo, max_bytes, None)
+}
+
+/// [`worktree_patch`], narrowed to one path when `only` names one. The path is
+/// matched literally (a file called `a[1].txt` is that file, not a pattern).
+#[cfg(feature = "git2-fallback")]
+fn patch_of(repo: &git2::Repository, max_bytes: usize, only: Option<&str>) -> (String, bool) {
     let mut opts = git2::DiffOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
         .show_untracked_content(true)
         .include_ignored(false);
+    if let Some(path) = only {
+        opts.pathspec(path).disable_pathspec_match(true);
+    }
 
     // Diff HEAD's tree against the working directory (index in between), so the
     // patch covers everything not yet committed. An unborn HEAD → `None`, which
@@ -139,6 +151,175 @@ fn worktree_patch(repo: &git2::Repository, max_bytes: usize) -> (String, bool) {
         truncated = true;
     }
     (out, truncated)
+}
+
+/// How many commits the changes view lists; the rest are counted.
+const COMMITS_SHOWN: usize = 50;
+/// Where counting a checkout's commits stops (the same bound the snapshot uses).
+const COMMITS_COUNTED: usize = 1000;
+/// How many uncommitted files the changes view reads line counts for; the
+/// rest are counted. Each costs a patch, so a checkout with thousands of
+/// changed files cannot stall the screen.
+const FILES_SHOWN: usize = 200;
+
+/// What the checkout at `path` (a main checkout or a linked worktree) holds
+/// that exists nowhere else: the commits no remote has, and the uncommitted
+/// files with their line counts.
+///
+/// `has_remote` says whether "not pushed" means anything for this repository.
+/// Without a remote every commit is only here, so the newest are listed
+/// instead, flagged `no_remote`. The commits are counted the way the snapshot
+/// counts a worktree's `unpushed` (everything a remote-tracking branch reaches
+/// is hidden, and so is what the main checkout has checked out), so the list
+/// is the very commits the screen's count was about. Best-effort: anything
+/// that cannot be read is left empty, never a panic.
+#[cfg(feature = "git2-fallback")]
+pub fn checkout_changes(path: &Utf8Path, has_remote: bool) -> CheckoutChanges {
+    let Ok(repo) = git2::Repository::open(path.as_std_path()) else {
+        return CheckoutChanges::default();
+    };
+    let (commits, more_commits) = if has_remote {
+        unpushed_list(&repo)
+    } else {
+        // Nothing to compare against: the latest commits, all of them local.
+        let latest = recent_commits(&repo);
+        (latest, 0)
+    };
+    let (files, more_files) = file_changes(&repo);
+    CheckoutChanges {
+        commits,
+        more_commits,
+        files,
+        more_files,
+        no_remote: !has_remote,
+    }
+}
+
+/// The commits reachable from `HEAD` that are on no remote-tracking branch
+/// (and, in a linked worktree, not in the main checkout), newest first, and
+/// how many more there are than are listed.
+#[cfg(feature = "git2-fallback")]
+fn unpushed_list(repo: &git2::Repository) -> (Vec<CommitMeta>, u32) {
+    let Ok(mut walk) = repo.revwalk() else {
+        return (Vec::new(), 0);
+    };
+    walk.set_sorting(git2::Sort::TIME).ok();
+    if walk.push_head().is_err() {
+        // An unborn branch has no commits.
+        return (Vec::new(), 0);
+    }
+    if repo.is_worktree()
+        && let Some(main_head) = crate::snapshot::main_head_of_linked(repo)
+    {
+        let _ = walk.hide(main_head);
+    }
+    let _ = walk.hide_glob("refs/remotes/*");
+    let mut listed = Vec::new();
+    let mut total = 0usize;
+    for oid in walk.take(COMMITS_COUNTED) {
+        total += 1;
+        if listed.len() >= COMMITS_SHOWN {
+            continue;
+        }
+        let Ok(oid) = oid else { continue };
+        if let Ok(commit) = repo.find_commit(oid) {
+            listed.push(commit_meta_of(&commit));
+        }
+    }
+    let more = total.saturating_sub(listed.len()) as u32;
+    (listed, more)
+}
+
+/// The uncommitted files of `repo` by path, each with its added and removed
+/// line counts, and how many more there are than are listed.
+#[cfg(feature = "git2-fallback")]
+fn file_changes(repo: &git2::Repository) -> (Vec<FileChange>, u32) {
+    let mut changed = changed_files(repo);
+    changed.sort_by(|a, b| a.path.cmp(&b.path));
+    let more = changed.len().saturating_sub(FILES_SHOWN) as u32;
+    changed.truncate(FILES_SHOWN);
+
+    // One diff of the working tree against HEAD (index in between, untracked
+    // files with their content), read once for every file's line counts.
+    let mut opts = git2::DiffOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true)
+        .include_ignored(false);
+    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let diff = repo
+        .diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))
+        .ok();
+    let mut counts: std::collections::HashMap<String, (u32, u32, bool)> =
+        std::collections::HashMap::new();
+    // The paths whose lines are worth counting: the capped list only. Building
+    // a patch reads the file in full, so it must not run for the files past the
+    // cap (a worktree with thousands of untracked files) nor for a secret,
+    // whose contents are never read; those keep a count of 0 and the row says
+    // "secret" instead.
+    let kept: std::collections::HashSet<&str> = changed
+        .iter()
+        .filter(|file| !cohors_core::is_sensitive_path(&file.path))
+        .map(|file| file.path.as_str())
+        .collect();
+    if let Some(diff) = &diff {
+        for index in 0..diff.deltas().len() {
+            // The delta alone names the path without reading any content, so
+            // the check comes before the (expensive) patch below.
+            let Some(delta) = diff.get_delta(index) else {
+                continue;
+            };
+            let Some(name) = delta
+                .new_file()
+                .path()
+                .or_else(|| delta.old_file().path())
+                .and_then(|p| p.to_str())
+            else {
+                continue;
+            };
+            if !kept.contains(name) {
+                continue;
+            }
+            let Ok(Some(patch)) = git2::Patch::from_diff(diff, index) else {
+                continue;
+            };
+            let delta = patch.delta();
+            let binary = delta.flags().is_binary();
+            let (_, added, removed) = patch.line_stats().unwrap_or((0, 0, 0));
+            counts.insert(name.to_string(), (added as u32, removed as u32, binary));
+        }
+    }
+
+    let files = changed
+        .into_iter()
+        .map(|file| {
+            let (added, removed, binary) = counts.get(&file.path).copied().unwrap_or((0, 0, false));
+            FileChange {
+                hidden: cohors_core::is_sensitive_path(&file.path),
+                status: file.status,
+                path: file.path,
+                added,
+                removed,
+                binary,
+            }
+        })
+        .collect();
+    (files, more)
+}
+
+/// The diff of ONE uncommitted file of the checkout at `path` against `HEAD`
+/// (staged, unstaged and, for a new file, its whole content), capped at
+/// `max_bytes`; `(patch, truncated)`. A file that looks like a secret yields
+/// an empty patch (its contents are never read out, here or anywhere).
+#[cfg(feature = "git2-fallback")]
+pub fn file_patch(path: &Utf8Path, file: &str, max_bytes: usize) -> (String, bool) {
+    if cohors_core::is_sensitive_path(file) {
+        return (String::new(), false);
+    }
+    let Ok(repo) = git2::Repository::open(path.as_std_path()) else {
+        return (String::new(), false);
+    };
+    patch_of(&repo, max_bytes, Some(file))
 }
 
 /// The current local branch name, or `None` for a detached or unborn HEAD.
@@ -389,4 +570,18 @@ pub fn repo_changes(path: &Utf8Path, include_patch: bool, max_patch_bytes: usize
 pub fn working_tree_patch(path: &Utf8Path, max_bytes: usize) -> (Option<String>, bool) {
     let _ = (path, max_bytes);
     (None, false)
+}
+
+/// Without libgit2 the checkout read is unavailable; degrade to empty.
+#[cfg(not(feature = "git2-fallback"))]
+pub fn checkout_changes(path: &Utf8Path, has_remote: bool) -> CheckoutChanges {
+    let _ = (path, has_remote);
+    CheckoutChanges::default()
+}
+
+/// Without libgit2 the file diff is unavailable; degrade to empty.
+#[cfg(not(feature = "git2-fallback"))]
+pub fn file_patch(path: &Utf8Path, file: &str, max_bytes: usize) -> (String, bool) {
+    let _ = (path, file, max_bytes);
+    (String::new(), false)
 }

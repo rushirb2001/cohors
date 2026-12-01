@@ -612,6 +612,25 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// What coding agents left behind, and what to do about each place.
+    ///
+    /// Lists every worktree an agent left work in (or nothing in, and so ready
+    /// to go) and every repository whose commits are only on this laptop. At a
+    /// terminal it is a screen: enter shows what is in one place, `c` lists the
+    /// options for it (the same list `cohors options` gives, best first), and
+    /// `a` carries out every recommendation after one confirmation that lists
+    /// each step. `--report`, or no colour, prints the same list as text;
+    /// piped or with `--json` it prints it as JSON. A bare `cohors` opens this
+    /// screen first when something was left that nobody is writing in right now.
+    #[command(
+        after_help = "Examples:\n  cohors leftovers                  the screen: see, choose, clear\n  cohors leftovers --report         the same list as text\n  cohors leftovers --json           the same list, for scripts and agents"
+    )]
+    #[command(display_order = 5)]
+    Leftovers {
+        /// Print JSON instead of the screen or the text report.
+        #[arg(long)]
+        json: bool,
+    },
     /// The uncommitted files in each repo (no TUI).
     ///
     /// Lists every changed file, repo by repo, with git's two-letter status.

@@ -14,6 +14,7 @@ mod checkout;
 mod detail;
 mod detect;
 pub mod known;
+mod leftovers;
 mod live;
 mod options;
 mod overview;
@@ -26,6 +27,7 @@ pub mod watch;
 pub use checkout::{Checkout, checkout_at, repository_with_worktrees_at};
 pub use detail::{DetailBundle, detail_bundle};
 pub use detect::{Candidate, candidates, detect_roots};
+pub use leftovers::leftovers;
 pub use options::{options_report, sessions_for_guidance, sessions_of};
 pub use overview::{
     LaunchpadBundle, fleet_commits, launchpad_bundle, overview, overview_with_sessions,
@@ -44,7 +46,8 @@ pub use watch::{FleetState, FleetWatch, Reason, Subscription, WatchOptions};
 // here is immediately available to all of them. Writes go through
 // `cohors-actions`, the write-side peer of this facade.
 pub use cohors_git::{
-    ContentHit, collect_commits, repo_changes, repo_detail, search_content, snapshot_repo,
+    ContentHit, checkout_changes, collect_commits, file_patch, repo_changes, repo_detail,
+    search_content, snapshot_repo,
 };
 pub use cohors_github::{
     discover_token, enrich, enrich_with_progress, fetch_repo_detail, on_github,

@@ -12,6 +12,7 @@
 //! - [`agents`] — the agent runners cohors can start and the prompts it hands them.
 //! - [`lookup`] — finding the one repo a typed name means, and close names on a miss.
 //! - [`options`] — what can be done with one checkout, and which option is best.
+//! - [`leftovers`] — the checkouts agents left work in, each with its options.
 //!
 //! ## WASM safety (non-negotiable)
 //!
@@ -30,6 +31,7 @@ pub mod detail;
 pub mod fuzzy;
 pub mod hooks;
 pub mod launchpad;
+pub mod leftovers;
 pub mod lookup;
 pub mod model;
 pub mod options;
@@ -47,7 +49,10 @@ pub mod view;
 // Re-export the most-used types at the crate root so adapters can write
 // `use cohors_core::RepoSnapshot;` instead of reaching into modules.
 pub use attention::{Assessment, AttentionReason, FleetSummary, Severity, assess, fleet_summary};
-pub use detail::{BranchInfo, ChangeState, ChangedFile, RepoChanges, RepoDetail};
+pub use detail::{
+    BranchInfo, ChangeState, ChangedFile, CheckoutChanges, FileChange, RepoChanges, RepoDetail,
+};
+pub use leftovers::{Group, Leftover, Leftovers};
 pub use model::{
     Branch, CiStatus, CommitMeta, Contributor, LinkedRow, LinkedWorktree, PullRequest,
     RemoteDetail, RemoteInfo, RemoteKind, RepoId, RepoOperation, RepoRef, RepoSnapshot, TagInfo,

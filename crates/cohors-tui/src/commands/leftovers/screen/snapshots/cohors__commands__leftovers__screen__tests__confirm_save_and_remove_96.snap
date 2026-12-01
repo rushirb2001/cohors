@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Confirm                                                                          api/a   │
+│   Save and remove the worktree                                                               │
+│   Claude · api/a · 3 uncommitted files                                                       │
+│   Commit message  wip: save work left in a                                                   │
+│                                                                                              │
+│   What happens, in order                                                                     │
+│   1 commit          3 uncommitted files in worktree a, on a                                  │
+│   2 push            the commits on a to its remote (a new branch is published, nothing is    │
+│                     forced)                                                                  │
+│   3 remove_worktree the folder /home/me/code/api/.claude/worktrees/a (git worktree remove;   │
+│                     its branch stays; ignored build folders go with it, and it is refused    │
+│                     while it holds other ignored files such as .env)                         │
+│   It changes the repository, talks to the remote, deletes a folder.                          │
+│                                                                                              │
+│                                                                                              │
+│   ↓ 3 more below                                                                             │
+│                                                                                              │
+│                                                ╭────────────────╮ ╭────────────╮ ╭───────╮   │
+│                                                │ y  yes, run it │ │ m  message │ │ n  no │   │
+│                                                ╰────────────────╯ ╰────────────╯ ╰───────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

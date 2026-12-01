@@ -962,6 +962,8 @@ fn at_risk_hints(theme: &Theme) -> Vec<Hint> {
         hint("c", "commit"),
         hint("S", "stash"),
         hint("o", "open with"),
+        // What agents left behind is work at risk too: the screen for it.
+        hint("l", "leftovers"),
     ]
 }
 

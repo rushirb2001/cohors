@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 80)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│   ▤ Leftovers                                nothing left behind by agents   │
+│   Nothing left behind.                                                       │
+│                                                                              │
+│   Every agent worktree is saved or already gone, and every repository with   │
+│   commits has a remote.                                                      │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│   Looked in ~/code, ~/work: 41 repos, 212 ms                                 │
+│                                                                              │
+│                                               ╭──────────────╮ ╭─────────╮   │
+│                                               │ d  dashboard │ │ q  quit │   │
+│                                               ╰──────────────╯ ╰─────────╯   │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

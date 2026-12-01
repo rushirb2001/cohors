@@ -27,7 +27,7 @@ expression: "render_to_string(&app, 120, 45)"
 │  WARN  design-system         main           1 commit not pushed, 1 stash                         6h  Push            │
 │  WARN  mobile-app            release/2.0    Diverged, 4 ahead and 1 behind, 4 uncommitted fi…    9h  Reconcile       │
 │  WARN  payments              main           2 commits not pushed, 3 uncommitted files            2h  Push            │
-╰─  ⏎  open   f  fetch   p  pull   P  push   c  commit   S  stash   o  open with  ─────────────────────────────────────╯
+╰─  ⏎  open   f  fetch   p  pull   P  push   c  commit   S  stash   o  open with   l  leftovers  ──────────────────────╯
 ╭─  3  ✓ Open tasks  5 ──────────────────────────╮ ╭─  4  ● Commits, last 7 days  44 ──────────────────────────────────╮
 │ repository                open  high  focus    │ │ auth-service          ███████████████████████████████████      8  │
 │ payments                     2     1      1    │ │ marketing-site        ███████████████████████████████          7  │

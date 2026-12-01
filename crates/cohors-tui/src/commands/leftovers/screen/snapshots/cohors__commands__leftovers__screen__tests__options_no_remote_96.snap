@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Options                                                                      2 choices   │
+│   scratch  main  3w                                                                          │
+│   2 uncommitted files, no remote                                                             │
+│   ▸ 1  Commit the files  recommended                                                         │
+│        2 files in the main checkout of scratch are uncommitted and this repository has no    │
+│        remote, so a commit is as far as it goes                                              │
+│     2  Open it and look first                                                                │
+│        look at the changes first                                                             │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                          ╭─────────────────╮ ╭───────────╮   │
+│                                                          │ ⏎ enter  choose │ │ esc  back │   │
+│                                                          ╰─────────────────╯ ╰───────────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

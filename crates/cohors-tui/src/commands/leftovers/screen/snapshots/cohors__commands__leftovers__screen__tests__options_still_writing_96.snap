@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Options                                                                      2 choices   │
+│   Claude  api/b  b  2m                                                                       │
+│   3 uncommitted files                                                                        │
+│   ▸ 1  Wait  recommended                                                                     │
+│        files there changed 2 minutes ago, so an agent may still be writing; look again       │
+│        once it has been quiet for 10 minutes                                                 │
+│     2  Open it and look first                                                                │
+│        look at what is changing without touching it                                          │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                          ╭─────────────────╮ ╭───────────╮   │
+│                                                          │ ⏎ enter  choose │ │ esc  back │   │
+│                                                          ╰─────────────────╯ ╰───────────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

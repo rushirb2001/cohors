@@ -1645,3 +1645,128 @@ fn a_lone_repositorys_worktree_row_is_never_committed_under_an_agent() {
     assert_eq!(git_out(&agent, &["log", "-1", "--format=%H"]), before);
     assert!(git_out(&agent, &["status", "--porcelain"]).contains("wip.txt"));
 }
+
+// ----- `cohors leftovers` ----------------------------------------------------
+//
+// Made-up repositories only, HOME in a temp folder. Without a terminal the
+// command prints the list, as JSON (a pipe) or as text (`--report`); the screen
+// itself is covered where it is built (snapshots of every view).
+
+/// `cohors leftovers --json` for the fleet under `root`.
+fn leftovers_json(cache: &Path, root: &Path) -> serde_json::Value {
+    let out = isolated(cache, root, &["leftovers", "--json"])
+        .assert()
+        .success();
+    serde_json::from_str(&stdout_of(&out)).expect("JSON")
+}
+
+#[test]
+fn leftovers_lists_what_an_agent_left_behind_with_the_options_for_it() {
+    let base = TempDir::new().unwrap();
+    let (_repo, _agent) = repo_with_left_behind_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+
+    let list = leftovers_json(cache.path(), base.path());
+    assert_eq!(list["places"], 1, "{list}");
+    assert_eq!(list["only_here"].as_array().unwrap().len(), 0, "{list}");
+    let row = &list["behind"][0];
+    assert_eq!(row["report"]["target"], "api/agent-a");
+    assert_eq!(row["report"]["maker"], "claude");
+    assert_eq!(row["short"], "1 commit  not pushed");
+    assert_eq!(row["commits"], 1);
+    assert_eq!(row["group"], "left_behind");
+    assert!(list["took_ms"].is_number() && list["repos"].as_u64().unwrap() >= 1);
+
+    // The very list `cohors options` gives for the same checkout, in the same
+    // order: the screen never decides anything of its own.
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["options", "api/agent-a", "--json"],
+    )
+    .assert()
+    .success();
+    let options: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(row["report"]["options"], options["options"]);
+    assert_eq!(row["report"]["options"][0]["recommended"], true);
+    assert_eq!(
+        row["report"]["options"][0]["command"],
+        "cohors push api/agent-a"
+    );
+}
+
+#[test]
+fn leftovers_as_a_report_names_each_place_what_is_best_and_its_command() {
+    let base = TempDir::new().unwrap();
+    let (_repo, _agent) = repo_with_left_behind_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+
+    let out = isolated(cache.path(), base.path(), &["leftovers", "--report"])
+        .assert()
+        .success();
+    let text = stdout_of(&out);
+    assert!(text.contains("Agents left work in 1 place"), "{text}");
+    assert!(text.contains("Left behind by agents"), "{text}");
+    assert!(text.contains("api/agent-a"), "{text}");
+    assert!(text.contains("Claude"), "{text}");
+    assert!(text.contains("1 commit  not pushed"), "{text}");
+    assert!(text.contains("best: Push the commits"), "{text}");
+    assert!(text.contains("cohors push api/agent-a"), "{text}");
+    assert!(
+        !text.contains('\x1b'),
+        "a report on a pipe is plain: {text:?}"
+    );
+}
+
+#[test]
+fn leftovers_says_so_when_there_is_nothing_and_lists_a_repository_only_on_this_laptop() {
+    let base = TempDir::new().unwrap();
+    let cache = TempDir::new().unwrap();
+    // A repository with a remote and no worktree: nothing left behind.
+    let _repo = repo_with_remote(base.path());
+    let list = leftovers_json(cache.path(), base.path());
+    assert_eq!(list["places"], 0, "{list}");
+    let out = isolated(cache.path(), base.path(), &["leftovers", "--report"])
+        .assert()
+        .success();
+    assert!(
+        stdout_of(&out).contains("Nothing left behind by agents"),
+        "{}",
+        stdout_of(&out)
+    );
+
+    // A repository with commits and no remote is only on this laptop.
+    let lone = base.path().join("scratch");
+    init_repo_with_commit(&lone);
+    let list = leftovers_json(cache.path(), base.path());
+    assert_eq!(list["places"], 0, "{list}");
+    assert_eq!(
+        list["only_here"][0]["report"]["target"], "scratch",
+        "{list}"
+    );
+    assert_eq!(list["only_here"][0]["short"], "no remote");
+    let out = isolated(cache.path(), base.path(), &["leftovers", "--report"])
+        .assert()
+        .success();
+    let text = stdout_of(&out);
+    assert!(text.contains("Only on this laptop"), "{text}");
+    assert!(text.contains("scratch"), "{text}");
+}
+
+#[test]
+fn leftovers_is_in_the_help_and_changes_nothing() {
+    let cache = TempDir::new().unwrap();
+    let out = cohors(cache.path()).arg("--help").assert().success();
+    assert!(stdout_of(&out).contains("leftovers"), "{}", stdout_of(&out));
+
+    let base = TempDir::new().unwrap();
+    let (_repo, agent) = repo_with_left_behind_worktree(base.path());
+    let before = git_out(&agent, &["log", "-1", "--format=%H"]);
+    leftovers_json(cache.path(), base.path());
+    isolated(cache.path(), base.path(), &["leftovers", "--report"])
+        .assert()
+        .success();
+    // Reading the list moved nothing.
+    assert_eq!(git_out(&agent, &["log", "-1", "--format=%H"]), before);
+    assert!(agent.exists());
+}

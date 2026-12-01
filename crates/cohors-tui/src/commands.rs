@@ -4,6 +4,7 @@ pub mod agent;
 pub mod connect;
 pub mod hook;
 pub mod launchpad;
+pub mod leftovers;
 pub mod look;
 pub mod next;
 pub mod options;
@@ -1619,8 +1620,19 @@ pub const COMMAND_GROUPS: &[(&str, &str, &[&str])] = &[
         "See what needs you",
         "reports and reads; nothing changes",
         &[
-            "overview", "next", "options", "show", "changes", "prs", "standup", "search", "path",
-            "scan", "discover", "watch",
+            "overview",
+            "next",
+            "leftovers",
+            "options",
+            "show",
+            "changes",
+            "prs",
+            "standup",
+            "search",
+            "path",
+            "scan",
+            "discover",
+            "watch",
         ],
     ),
     (
@@ -2795,6 +2807,12 @@ fn wants_report(json: bool) -> bool {
     !json && (REPORT.load(std::sync::atomic::Ordering::Relaxed) || std::io::stdout().is_terminal())
 }
 
+/// Whether `--report` was given (see [`set_report`]): the person asked for the
+/// text report even where a screen would otherwise open.
+fn report_requested() -> bool {
+    REPORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `--report` on a pipe: the reader is a program, so the report is plain
 /// text. Without this a forced report would carry colour codes, since most
 /// commands colour whenever they print for a person.
@@ -3634,7 +3652,11 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
     }
     // Look for a newer cohors while the scan runs; never waited for.
     let update = interactive.then(|| crate::update::check_in_background(scanner.updates_mode()));
+    let scan_started = std::time::Instant::now();
     let repos = scanner.scan();
+    // Kept for the leftovers screen's footer ("looked in ..., T ms"), which
+    // may open after the launch screen has waited for a key.
+    let scan_took = scan_started.elapsed();
     if announce {
         eprint!("\r\x1b[2K"); // carriage return, then erase the line
         let _ = std::io::stderr().flush();
@@ -3697,7 +3719,13 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
         let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
         print!("{}", launch_receipt(&overview, &folders, color));
         let _ = std::io::stdout().flush();
-        return Ok(if open {
+        if !open {
+            return Ok(Onboard::Quit);
+        }
+        // The launch screen said what is there. When agents left work that
+        // nobody is writing in right now, that screen comes before the
+        // dashboard, as it does for a configured launch (`d` goes on).
+        return Ok(if leftovers::open_after_scan(scanner, &repos, scan_took)? {
             Onboard::Proceed
         } else {
             Onboard::Quit
@@ -4210,15 +4238,22 @@ pub fn run_tui(cli: &Cli) -> Result<()> {
 
     // The launch screen lives in the plain terminal, not the alt-screen. `--root`
     // gets the scoped-view greeting; a bare first run (no `--root`, no config)
-    // gets the super-fleet one; a user who's already configured a config file goes
-    // straight to the dashboard (no pre-scan cost, no repeat greeting). `--watch`
-    // opts out of the greeting entirely — see [`onboard`].
+    // gets the super-fleet one; a user who's already configured a config file gets
+    // no greeting, only the leftovers screen when there is something on it.
+    // `--watch` opts out of both entirely — see [`onboard`].
     let scanner = if !cli.root.is_empty() {
         match scoped_onboard(&scanner, cli.watch)? {
             Onboard::Proceed => scanner,
             Onboard::Quit => return Ok(()),
         }
     } else if configured {
+        // The daily path. Before the dashboard, a look at what agents left
+        // behind: when something was left that nobody is writing in right now,
+        // that is what opens first (`d` goes on to the dashboard). Nothing
+        // left, and the dashboard opens as it always has.
+        if !leftovers::open_at_launch(cli, &scanner)? {
+            return Ok(());
+        }
         scanner
     } else {
         match onboard(&scanner, cli)? {

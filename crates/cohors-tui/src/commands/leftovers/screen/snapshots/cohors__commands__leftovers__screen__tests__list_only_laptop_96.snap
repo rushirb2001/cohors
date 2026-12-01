@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Leftovers                                                nothing left behind by agents   │
+│   Only on this laptop  2                                                                     │
+│   ▸        notes   main   2w  no remote                                                      │
+│            scratch main   3w  2 files  no remote                                             │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│   Looked in ~/code, ~/work: 41 repos, 212 ms                                                 │
+│                                                                                              │
+│                       ╭──────────────────────╮ ╭────────────╮ ╭──────────────╮ ╭─────────╮   │
+│                       │ ⏎ enter  see changes │ │ c  options │ │ d  dashboard │ │ q  quit │   │
+│                       ╰──────────────────────╯ ╰────────────╯ ╰──────────────╯ ╰─────────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

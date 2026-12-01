@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 80)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│   ▤ Diff                                               web-app/cart-drawer   │
+│   M  src/cart/Drawer.tsx                                                     │
+│     +42 -3                                                                   │
+│                                                                              │
+│   diff --git a/src/cart/Drawer.tsx b/src/cart/Drawer.tsx                     │
+│   index 1111111..2222222 100644                                              │
+│   --- a/src/cart/Drawer.tsx                                                  │
+│   +++ b/src/cart/Drawer.tsx                                                  │
+│   @@ -1,5 +1,8 @@                                                            │
+│    import { useCart } from './useCart';                                      │
+│   -export function Drawer() {                                                │
+│   +export function Drawer({ open }: { open: boolean }) {                     │
+│   +  const cart = useCart();                                                 │
+│   +  if (!open) return null;                                                 │
+│                                                                              │
+│   lines 1-13 of 15                                                           │
+│                                                                              │
+│                                                              ╭───────────╮   │
+│                                                              │ esc  back │   │
+│                                                              ╰───────────╯   │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

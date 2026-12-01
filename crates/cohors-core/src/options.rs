@@ -331,7 +331,7 @@ impl std::error::Error for TargetError {}
 /// which the scanner takes off the main row's list so their work is counted
 /// once). Without the second kind, a repository seen that way would look as if
 /// it had no worktrees.
-fn worktrees_of<'a>(
+pub(crate) fn worktrees_of<'a>(
     snaps: &'a [RepoSnapshot],
     main: &'a RepoSnapshot,
 ) -> Vec<Cow<'a, LinkedWorktree>> {

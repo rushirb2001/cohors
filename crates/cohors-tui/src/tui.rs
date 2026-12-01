@@ -353,7 +353,11 @@ fn run_demo_loop(terminal: &mut Tui, ground: Ground) -> Result<()> {
                             Some("demo mode — install cohors to act on real repos".to_string());
                     }
                     // Everything that would touch real repos is a friendly no-op.
-                    Cmd::Refresh | Cmd::PushBranchAccept | Cmd::Lazygit | Cmd::ConfirmAccept => {
+                    Cmd::Refresh
+                    | Cmd::PushBranchAccept
+                    | Cmd::Lazygit
+                    | Cmd::OpenLeftovers
+                    | Cmd::ConfirmAccept => {
                         app.status =
                             Some("demo mode — install cohors to act on real repos".to_string());
                     }
@@ -529,6 +533,11 @@ fn run_loop(
                     }
                     Cmd::CopyStandup => copy_standup(&mut app),
                     Cmd::OpenLaunchpad => spawn_launchpad(&app, &tx),
+                    Cmd::OpenLeftovers => {
+                        if open_leftovers(terminal, &mut app, &scanner, &tx)? {
+                            break;
+                        }
+                    }
                     Cmd::RunCommand => start_command_run(&mut app, &tx, &mut run_seq),
                     Cmd::CopyRunOutput => copy_run_output(&mut app),
                     Cmd::CopyTip => copy_tip(&mut app),
@@ -1404,6 +1413,49 @@ fn run_interactive_then_refresh(
     Ok(())
 }
 
+/// `l`: what coding agents left behind, on the whole terminal over the
+/// dashboard, the way an editor or `lazygit` takes it. Returns whether the
+/// person chose to quit cohors from there.
+///
+/// The list is built from the dashboard's own snapshots, which its fleet watch
+/// keeps fresh, so the key answers at once instead of freezing the event loop
+/// for a scan. What the screen lets someone act on is still what is on disk
+/// now: every step reads its checkout again just before it acts, the screen
+/// rescans after steps ran, and the dashboard rescans when it closes (a save, a
+/// push or a removal changed things).
+///
+/// Only when the dashboard has nothing in memory yet (a cold start whose first
+/// scan has not landed) is there no list to build from, so the fleet is
+/// scanned here once and the dashboard is handed what was found.
+fn open_leftovers(
+    terminal: &mut Tui,
+    app: &mut App,
+    scanner: &Arc<Scanner>,
+    tx: &Sender<BgMsg>,
+) -> Result<bool> {
+    use crate::commands::leftovers;
+    let loaded = if app.repos.is_empty() {
+        let (repos, loaded) = leftovers::load(scanner);
+        let _ = tx.send(BgMsg::Scanned(repos));
+        loaded
+    } else {
+        leftovers::loaded_from(scanner, &app.repos, Instant::now())
+    };
+    suspend_terminal(terminal)?;
+    let shown = leftovers::run_screen(loaded, || leftovers::load(scanner).1);
+    resume_terminal(terminal)?;
+    match shown {
+        Ok((exit, _)) => {
+            start_refresh(app, scanner, tx);
+            Ok(exit == crate::commands::leftovers::screen::Exit::Quit)
+        }
+        Err(err) => {
+            app.status = Some(format!("leftovers: {err:#}"));
+            Ok(false)
+        }
+    }
+}
+
 /// The mouse (captured, so clicks and the wheel come to us): a click or a
 /// wheel turn acts on what it landed on right away, and when it means a key
 /// press (a key hint, or a second click on the row under the cursor) it goes
@@ -1907,13 +1959,20 @@ fn resume_terminal(terminal: &mut Tui) -> Result<()> {
 }
 
 /// Restore the terminal before the default panic hook prints the message.
-fn install_panic_hook() {
-    let original = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = disable_raw_mode();
-        let _ = execute!(std::io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
-        original(info);
-    }));
+///
+/// Installed once per process however many screens ask (the dashboard, and the
+/// leftovers screen that opens before or over it): a second install would wrap
+/// the first, and the chain would grow with every `l` pressed.
+pub(crate) fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let original = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = disable_raw_mode();
+            let _ = execute!(std::io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+            original(info);
+        }));
+    });
 }
 
 #[cfg(test)]

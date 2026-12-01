@@ -1,0 +1,18 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: text
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│   ▤ Leftovers                                 agents left work in 4 places   │
+│                                                                              │
+│   Only on this laptop  2                                                     │
+│            notes   main                   2w  no remote                      │
+│   ▸        scratch main                   3w  2 files  no remote             │
+│                                                                              │
+│   Looked in ~/code, ~/work: 41 repos, 212 ms                                 │
+│                                                                              │
+│   ────────────────────────────────────────────────────────────────────────── │
+│   enter see changes   c options   a clear all   d dashboard   q quit         │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

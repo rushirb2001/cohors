@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Changes                                                                                  │
+│   Claude  web-app/cart-drawer  worktree-cart-drawer  3h                                      │
+│   4 uncommitted files, 2 commits not pushed                                                  │
+│                                                                                              │
+│   Commits not pushed  2                                                                      │
+│     a1b2c3d  feat(cart): drawer skeleton and open/close state                            3h  │
+│     e4f5a6b  chore: add the drawer styles                                                4h  │
+│                                                                                              │
+│   Files not committed  4                                                                     │
+│   ▸ M  src/cart/Drawer.tsx                                                           +42 -3  │
+│     ?  src/cart/drawer.css                                                           +18 -0  │
+│     A  public/cart-empty.png                                                         binary  │
+│     ?  .env                                                                          secret  │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                                                                              │
+│                                        ╭────────────────────╮ ╭────────────╮ ╭───────────╮   │
+│                                        │ ⏎ enter  show diff │ │ c  options │ │ esc  back │   │
+│                                        ╰────────────────────╯ ╰────────────╯ ╰───────────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

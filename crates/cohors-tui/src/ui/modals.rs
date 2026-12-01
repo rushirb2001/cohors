@@ -74,7 +74,10 @@ pub(crate) fn render_help(frame: &mut Frame, full: Rect, app: &App, theme: &Them
         ),
         row(key("!"), "run a shell command in the marked repositories"),
         row(key("/"), "filter the repository table by name"),
-        row(key("s  t"), "the standup / the launchpad (tasks and flows)"),
+        row(
+            key("s  t  l"),
+            "the standup / the launchpad / what agents left behind",
+        ),
         row(
             key("F  Y"),
             "fetch every repository / copy the standup as markdown",
