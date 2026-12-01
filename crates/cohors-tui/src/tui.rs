@@ -2076,4 +2076,57 @@ mod tests {
             "the timer starts over"
         );
     }
+
+    /// Run one background action the way the dashboard does and return the
+    /// message its toast shows.
+    fn run_action_on(kind: ActionKind, path: &std::path::Path, name: &str) -> String {
+        let (tx, rx) = mpsc::channel::<BgMsg>();
+        let path = Utf8PathBuf::from_path_buf(path.to_path_buf()).expect("a UTF-8 path");
+        spawn_action(tx, kind, RepoId(name.to_string()), path, name.to_string());
+        match rx.recv_timeout(Duration::from_secs(60)) {
+            Ok(BgMsg::ActionDone { message, .. }) => message,
+            _ => panic!("the action never reported back"),
+        }
+    }
+
+    /// The dashboard's pull on a row that is itself a linked worktree (a lone
+    /// repository lists each checkout as a row) writes files under an agent as
+    /// surely as a commit or a stash, so it goes through the same guard: left
+    /// alone while the worktree's files may be changing, and while a merge is
+    /// paused in it, and fast-forwarded only once it is quiet.
+    #[test]
+    fn a_pull_from_the_dashboard_on_a_worktree_row_keeps_the_guard() {
+        use crate::test_support::{AgentRepo, age_file, git};
+        let fixture = AgentRepo::new();
+        fixture.someone_pushes_to_the_agent_branch();
+        let landed = || fixture.agent.join("upstream.txt").exists();
+        let pull = || run_action_on(ActionKind::Pull, &fixture.agent, "api/agent-a");
+        let wip = fixture.agent.join("wip.txt");
+
+        // A file the agent wrote a moment ago: it may be mid-edit.
+        std::fs::write(&wip, "half done").unwrap();
+        let message = pull();
+        assert!(message.contains("left alone"), "{message}");
+        assert!(!landed(), "nothing may land under the agent");
+
+        // A merge paused in it is someone's half-finished work, quiet or not.
+        age_file(&wip, 3600);
+        let marker = git(&fixture.agent, &["rev-parse", "--git-path", "MERGE_HEAD"]);
+        let marker = fixture.agent.join(marker.trim());
+        std::fs::write(&marker, "0000000000000000000000000000000000000000\n").unwrap();
+        let message = pull();
+        assert!(message.contains("a merge is in progress"), "{message}");
+        assert!(!landed());
+
+        // Quiet and nothing paused: fast-forwarded, as any worktree is.
+        std::fs::remove_file(&marker).unwrap();
+        let message = pull();
+        assert!(!message.contains("left alone"), "{message}");
+        assert!(landed(), "a quiet worktree is fast-forwarded: {message}");
+
+        // A fetch writes no file in the worktree, so it is never held back.
+        std::fs::write(&wip, "busy again").unwrap();
+        let message = run_action_on(ActionKind::Fetch, &fixture.agent, "api/agent-a");
+        assert!(!message.contains("left alone"), "{message}");
+    }
 }

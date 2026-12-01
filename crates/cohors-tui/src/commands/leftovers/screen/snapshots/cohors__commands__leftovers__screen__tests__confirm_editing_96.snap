@@ -19,7 +19,7 @@ expression: "plain(&s, 96)"
 │   2 push            the new commit on a, published as a new branch on origin (nothing is     │
 │                     forced)                                                                  │
 │                                                                                              │
-│   ↓ 7 more below                                                                             │
+│   ↓ 6 more below                                                                             │
 │                                                                                              │
 │                                                                          ╭───────────────╮   │
 │                                                                          │ ⏎ enter  done │   │

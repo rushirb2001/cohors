@@ -28,7 +28,7 @@ expression: "at(&reports[0], 80)"
      3. remove_worktree: the folder
         /Users/someone/Work/clients/acme-payments-platform/services/billing/.claude/worktrees/fix-login-redirect-loop
         (git worktree remove; its branch stays; ignored build folders go with
-        it, and it is refused while it holds other ignored files such as .env)
+        it)
      message drafted from the work: chore: save work in progress
      changes the repository, talks to the remote, deletes a folder
      cohors commit -m '<message>' web-app/empty-cart && cohors push web-app/empty-cart && cohors remove-worktree --just-saved web-app/empty-cart

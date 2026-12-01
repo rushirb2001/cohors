@@ -16,6 +16,8 @@ mod launcher;
 mod logging;
 mod mouse;
 mod scan;
+#[cfg(test)]
+mod test_support;
 mod tui;
 mod ui;
 mod update;

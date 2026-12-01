@@ -3992,6 +3992,64 @@ mod tests {
         }
     }
 
+    /// The confirmation reads the folder with the rule the removal applies. A
+    /// pushed, quiet worktree that git calls clean but that holds an ignored
+    /// `.env` is listed as left alone, the file named; with only a build folder
+    /// ignored it is listed as going, that folder named too.
+    #[test]
+    fn the_removal_confirmation_names_the_ignored_files_a_removal_would_lose() {
+        use crate::test_support::{AgentRepo, git, now};
+        let fixture = AgentRepo::new();
+        fixture.ignore(&[".env", "node_modules/"]);
+        std::fs::write(fixture.agent.join(".env"), "API_KEY=sekret\n").unwrap();
+        std::fs::create_dir_all(fixture.agent.join("node_modules/pkg")).unwrap();
+        std::fs::write(fixture.agent.join("node_modules/pkg/index.js"), "x").unwrap();
+        // The trap: nothing git reports is out of the ordinary.
+        assert_eq!(git(&fixture.agent, &["status", "--porcelain"]), "");
+
+        // What the confirmation lists, and how many folders it says will go.
+        let ask = || -> (Vec<String>, usize, String) {
+            let main = camino::Utf8PathBuf::from_path_buf(fixture.main.clone()).unwrap();
+            let repo = cohors_fleet::snapshot_repo(
+                &cohors_core::RepoRef {
+                    id: RepoId("api".to_string()),
+                    path: Some(main),
+                },
+                now(),
+            );
+            let mut app = App::new(vec![], String::new());
+            app.set_repos(vec![repo]);
+            app.focus = Card::Repos;
+            app.now = now();
+            app.request_remove_worktrees();
+            let pending = app.confirm.as_ref().expect("a confirmation");
+            let ConfirmAction::RemoveWorktrees {
+                steps, removing, ..
+            } = &pending.action
+            else {
+                panic!("expected a removal: {:?}", pending.action);
+            };
+            (steps.clone(), *removing, pending.prompt.clone())
+        };
+
+        let (steps, removing, prompt) = ask();
+        assert_eq!(removing, 0, "{steps:?}");
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert!(steps[0].contains("left alone"), "{steps:?}");
+        assert!(steps[0].contains(".env"), "{steps:?}");
+        assert!(steps[0].contains("exist nowhere else"), "{steps:?}");
+        assert!(prompt.contains("0 folders will be deleted"), "{prompt}");
+
+        std::fs::remove_file(fixture.agent.join(".env")).unwrap();
+        let (steps, removing, _) = ask();
+        assert_eq!(removing, 1, "{steps:?}");
+        assert!(steps[0].contains("remove the folder"), "{steps:?}");
+        assert!(
+            steps[0].contains("also deletes its ignored node_modules/"),
+            "{steps:?}"
+        );
+    }
+
     /// Structural parity, TUI half: every action in the shared registry must be
     /// reachable from the TUI (the MCP half is enforced in `cohors-mcp`). Adding a
     /// verb to `cohors_actions::registry()` without wiring the TUI fails here.

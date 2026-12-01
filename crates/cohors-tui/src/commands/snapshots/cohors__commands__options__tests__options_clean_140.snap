@@ -12,8 +12,7 @@ expression: "at(&reports[1], 140)"
      everything in it is already on a remote and nothing is uncommitted
      1. remove_worktree: the folder
         /Users/someone/Work/clients/acme-payments-platform/services/billing/.claude/worktrees/fix-login-redirect-loop
-        (git worktree remove; its branch stays; ignored build folders go with it, and it is
-        refused while it holds other ignored files such as .env)
+        (git worktree remove; its branch stays; ignored build folders go with it)
      changes the repository, deletes a folder
      cohors remove-worktree web-app/empty-cart
 

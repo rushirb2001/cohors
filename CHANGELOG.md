@@ -31,6 +31,44 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.17] — 2026-12-01
+
+### Fixed
+
+- `cohors options`, the MCP `options` tool and the leftovers screen no longer
+  recommend a removal that is certain to be refused. They look inside the
+  worktree for ignored files that exist nowhere else (a `.env`, a local settings
+  file), with the same listing the removal itself uses. When there are some, the
+  removal step names them, the removal goes behind the options that can be
+  carried out, and "look at it" leads and says what to look at, so "clear all"
+  no longer skips the same worktree on every run. The sentence that named no
+  file (`refused while it holds other ignored files such as .env`) is gone from
+  the worktrees that hold none, which makes the step shorter everywhere.
+- A folder that holds nothing but ignored things is no longer named beside what
+  is in it: a settings file under `.claude/` is one file, not `.claude/` and the
+  file.
+- An ignored file named with escape sequences can no longer clear or restyle
+  the terminal at the moment you read a delete prompt. Names that git reads off
+  the disk reach `remove-worktree`'s dry run, its result lines, the options
+  report and git's own messages as plain text, with control characters shown as
+  `?`.
+- Removing a worktree never deletes an ignored file that exists nowhere else, on
+  any surface. Git calls a worktree with a `.env` or a local settings file
+  clean, because ignored files are not changes, and would delete them with the
+  folder. The dry run, the confirmation in the dashboard, the leftovers screen
+  and the removal itself all read the same listing: such a worktree is left
+  alone with the files named, and only folders a build or an install fills again
+  (`node_modules/`, `target/`, `.venv/`) go with it, named in the confirmation.
+  New tests cover a clean, pushed worktree holding an ignored `.env` from the
+  command line, the dashboard, the leftovers chain and the agent tools.
+- A pull on a worktree is held to the same rule as a commit or a stash,
+  whichever way it is asked for: `cohors pull api/agent-a`, the dashboard's pull
+  on a row that is itself a worktree, and the agent tools' pull. It waits while
+  the worktree's files may still be changing (a file touched in the last ten
+  minutes) and while a merge is paused in it, and fast-forwards once it is
+  quiet. A fetch writes no file in the worktree, so it is never held back. New
+  tests cover the command line, the dashboard and the dispatcher.
+
 ## [0.9.16] — 2026-12-01
 
 ### Fixed

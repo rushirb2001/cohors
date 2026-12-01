@@ -11,11 +11,11 @@ expression: "plain(&s, 96)"
 │                                                                                              │
 │   What happens, in order                                                                     │
 │   1 remove_worktree the folder /home/me/code/api/.claude/worktrees/e (git worktree remove;   │
-│                     its branch stays; ignored build folders go with it, and it is refused    │
-│                     while it holds other ignored files such as .env)                         │
+│                     its branch stays; ignored build folders go with it)                      │
 │                                                                                              │
 │   Command                                                                                    │
 │     cohors remove-worktree api/e                                                             │
+│                                                                                              │
 │                                                                                              │
 │                                                                                              │
 │                                                                                              │

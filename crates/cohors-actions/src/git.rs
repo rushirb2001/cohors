@@ -713,9 +713,13 @@ fn removal_check(
     now: i64,
     opts: RemoveOptions,
 ) -> Result<Vec<String>, String> {
-    match model_blocker(main, wt, has_remote, now, opts) {
+    if let Some(reason) = model_blocker(main, wt, has_remote, now, opts) {
+        return Err(reason);
+    }
+    let found = ignored_content(&wt.path)?;
+    match found.refusal() {
         Some(reason) => Err(reason),
-        None => ignored_content(&wt.path),
+        None => Ok(found.folders),
     }
 }
 
@@ -806,24 +810,50 @@ const REBUILDABLE_DIRS: [&str; 15] = [
 /// global ignore files, worth nothing, and not worth holding a removal back.
 const JUNK_FILES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
-/// How many ignored names a refusal lists before it says "and N more".
-const IGNORED_NAMES_SHOWN: usize = 4;
+/// What git ignores inside a worktree, split the way a removal judges it. Every
+/// name is [`cohors_core::options::printable`]: git reads them off a disk an
+/// agent or a build tool writes to, and they end up in a sentence on a terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IgnoredContent {
+    /// Ignored folders a build or an install fills again (`node_modules/`, see
+    /// [`REBUILDABLE_DIRS`]): they go with the worktree, and a confirmation
+    /// names them.
+    pub folders: Vec<String>,
+    /// Anything else git ignores, apart from junk files an operating system
+    /// leaves: a `.env`, a local settings file. It exists nowhere else, so its
+    /// presence keeps the worktree.
+    pub files: Vec<String>,
+}
 
-/// What git ignores inside the worktree at `path`, judged for a removal.
+impl IgnoredContent {
+    /// Why the worktree must stay, naming what is in it; `None` when only
+    /// rebuildable folders (and junk) are ignored there.
+    pub fn refusal(&self) -> Option<String> {
+        if self.files.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "it holds ignored files that git does not count as changes and that exist nowhere else ({}); removing it would delete them, so move or delete them first if it should go",
+            cohors_core::options::name_list(&self.files, cohors_core::options::IGNORED_NAMES_SHOWN)
+        ))
+    }
+}
+
+/// What git ignores inside the worktree at `path`.
 ///
 /// `git worktree remove` (never forced) treats a worktree as clean when
 /// `git status` is empty, and ignored files do not appear in `git status`, so
 /// they would be deleted with the folder: a `.env`, a local settings file,
 /// anything a `.gitignore` hides and that lives nowhere else. This lists them
 /// (`git ls-files --others --ignored --exclude-standard --directory`, a fully
-/// ignored folder shown as one `name/` entry) and answers:
+/// ignored folder shown as one `name/` entry) and sorts them into
+/// [`IgnoredContent`].
 ///
-/// - `Ok(folders)`: nothing but rebuildable folders (see [`REBUILDABLE_DIRS`])
-///   and junk files; `folders` names the former, for the confirmation.
-/// - `Err(reason)`: something else is there, so the worktree stays. The same
-///   goes when git cannot be asked: a removal that cannot be checked does not
-///   happen.
-fn ignored_content(path: &Utf8Path) -> Result<Vec<String>, String> {
+/// `Err(reason)` when git cannot be asked: a removal that cannot be checked
+/// does not happen. This is the one listing the removal itself, its preview
+/// and confirmation, and the options engine's adapter (which names the files
+/// in the removal step and holds the removal back) all go by.
+pub fn ignored_content(path: &Utf8Path) -> Result<IgnoredContent, String> {
     let out = run_git(
         path,
         &[
@@ -844,32 +874,42 @@ fn ignored_content(path: &Utf8Path) -> Result<Vec<String>, String> {
         ));
     }
     let listing = String::from_utf8_lossy(&out.stdout);
-    let mut rebuildable = Vec::new();
-    let mut other: Vec<&str> = Vec::new();
-    for entry in listing.split('\0').filter(|e| !e.is_empty()) {
+    let mut entries: Vec<&str> = listing.split('\0').filter(|e| !e.is_empty()).collect();
+    // Git lists a folder that holds nothing but ignored content (`.claude/`
+    // with only a settings file in it) as an entry of its own, and then lists
+    // what is in it too. The folder is only the container: what matters is its
+    // contents, each listed below it. Sorted, everything under `dir/` follows
+    // `dir/` directly, so a folder is a container when the next entry is inside
+    // it. (A git that lists the folder alone leaves it as it is: it counts as
+    // an ignored file, and the removal stays held back.)
+    entries.sort_unstable();
+    let containers: Vec<bool> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            entry.ends_with('/')
+                && entries
+                    .get(i + 1)
+                    .is_some_and(|next| next.starts_with(entry))
+        })
+        .collect();
+    let mut found = IgnoredContent::default();
+    for (entry, container) in entries.into_iter().zip(containers) {
+        if container {
+            continue;
+        }
         let last = entry
             .trim_end_matches('/')
             .rsplit('/')
             .next()
             .unwrap_or(entry);
         if entry.ends_with('/') && REBUILDABLE_DIRS.contains(&last) {
-            rebuildable.push(entry.to_string());
+            found.folders.push(cohors_core::options::printable(entry));
         } else if !JUNK_FILES.contains(&last) {
-            other.push(entry);
+            found.files.push(cohors_core::options::printable(entry));
         }
     }
-    if other.is_empty() {
-        return Ok(rebuildable);
-    }
-    let shown: Vec<&str> = other.iter().copied().take(IGNORED_NAMES_SHOWN).collect();
-    let more = match other.len().saturating_sub(IGNORED_NAMES_SHOWN) {
-        0 => String::new(),
-        n => format!(" and {n} more"),
-    };
-    Err(format!(
-        "it holds ignored files that git does not count as changes and that exist nowhere else ({}{more}); removing it would delete them, so move or delete them first if it should go",
-        shown.join(", ")
-    ))
+    Ok(found)
 }
 
 /// Remove one linked worktree: `git worktree remove <path>`, run from the
@@ -1382,7 +1422,11 @@ fn telling_line(bytes: &[u8]) -> String {
         .filter(|l| !l.is_empty())
         // `min_by_key` returns the *first* of equally ranked lines.
         .min_by_key(|l| rank(l))
-        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        // One plain line: git's own words can carry a file name, and a name
+        // is somebody else's text on its way to a terminal.
+        .map(|l| {
+            cohors_core::options::printable(&l.split_whitespace().collect::<Vec<_>>().join(" "))
+        })
         .unwrap_or_default()
 }
 
@@ -2395,6 +2439,105 @@ mod tests {
         assert!(!r.wt.exists(), "the folder should be gone");
     }
 
+    /// Git lists a folder holding nothing but ignored content as an entry of its
+    /// own and then lists what is in it. Only the contents are named: a local
+    /// settings file under `.claude/` is one file, not `.claude/` and the file,
+    /// and a build folder under a folder with nothing tracked in it is still
+    /// only a build folder.
+    #[test]
+    fn a_folder_that_only_holds_ignored_things_is_not_named_beside_them() {
+        let r = saved_repo();
+        ignore_in_every_worktree(&r, &["settings.local.json", "node_modules/"]);
+        std::fs::create_dir_all(r.wt.join(".claude")).unwrap();
+        std::fs::write(r.wt.join(".claude/settings.local.json"), "{}").unwrap();
+        std::fs::create_dir_all(r.wt.join("tools/node_modules/dep")).unwrap();
+        std::fs::write(r.wt.join("tools/node_modules/dep/a.js"), "x").unwrap();
+        assert_eq!(git_in(&r.wt, &["status", "--porcelain"]), "");
+
+        let found = ignored_content(&r.wt).unwrap();
+        assert_eq!(found.files, [".claude/settings.local.json"], "{found:?}");
+        assert_eq!(found.folders, ["tools/node_modules/"], "{found:?}");
+        let why = found.refusal().expect("a settings file is not rebuildable");
+        assert!(why.contains("(.claude/settings.local.json);"), "{why}");
+
+        // Without the settings file only the build folder is left, which goes.
+        std::fs::remove_file(r.wt.join(".claude/settings.local.json")).unwrap();
+        let found = ignored_content(&r.wt).unwrap();
+        assert_eq!(found.refusal(), None, "{found:?}");
+        assert_eq!(found.folders, ["tools/node_modules/"], "{found:?}");
+    }
+
+    /// An ignored file's name is the agent's (or a build tool's) to choose, and
+    /// the refusal that names it is read at a delete prompt. A name holding an
+    /// escape sequence must reach no terminal as one: the preview, the refusal
+    /// and the listing itself carry no control character.
+    #[test]
+    fn an_ignored_file_named_with_control_characters_is_named_without_them() {
+        let r = saved_repo();
+        let evil = ".evil\u{1b}[2J\u{1b}[31mPWNED\u{1b}[0m";
+        ignore_in_every_worktree(&r, &[".evil*"]);
+        std::fs::write(r.wt.join(evil), "x").unwrap();
+        // A rebuildable folder whose parent is named the same way.
+        ignore_in_every_worktree(&r, &["node_modules/"]);
+        let folder = "pkg\u{1b}[2J/node_modules/dep";
+        std::fs::create_dir_all(r.wt.join(folder)).unwrap();
+        std::fs::write(r.wt.join(folder).join("a.js"), "x").unwrap();
+        assert_eq!(git_in(&r.wt, &["status", "--porcelain"]), "");
+        let no_control = |text: &str| !text.chars().any(char::is_control);
+
+        let found = ignored_content(&r.wt).unwrap();
+        assert!(!found.files.is_empty(), "{found:?}");
+        assert!(found.files.iter().all(|f| no_control(f)), "{found:?}");
+        assert!(found.files.iter().any(|f| f.contains("PWNED")), "{found:?}");
+        assert!(found.folders.iter().all(|f| no_control(f)), "{found:?}");
+
+        let steps = removal_steps(&r.main, &[saved(&r)], true, NOW, RemoveOptions::default());
+        assert!(!steps[0].removes, "{steps:?}");
+        assert!(steps[0].line.contains("PWNED"), "{}", steps[0].line);
+        assert!(no_control(&steps[0].line), "{:?}", steps[0].line);
+
+        let res = remove_worktree(
+            &r.main,
+            &saved(&r),
+            true,
+            "shop worktree agent-a",
+            NOW,
+            RemoveOptions::default(),
+        );
+        assert!(res.is_skipped(), "{res:?}");
+        assert!(no_control(res.message()), "{:?}", res.message());
+        assert!(r.wt.join(evil).exists(), "the file must survive");
+
+        // With the file gone, the folder named through a hostile parent is
+        // listed without it too, and the removal says so once done.
+        std::fs::remove_file(r.wt.join(evil)).unwrap();
+        let found = ignored_content(&r.wt).unwrap();
+        assert!(found.files.is_empty(), "{found:?}");
+        assert!(
+            found.folders.iter().any(|f| f.ends_with("node_modules/")),
+            "{found:?}"
+        );
+        let res = remove_worktree(
+            &r.main,
+            &saved(&r),
+            true,
+            "shop worktree agent-a",
+            NOW,
+            RemoveOptions::default(),
+        );
+        assert!(res.is_done(), "{res:?}");
+        assert!(no_control(res.message()), "{:?}", res.message());
+    }
+
+    /// Git's own words can carry a name too, and reach a terminal the same way.
+    #[test]
+    fn git_s_words_are_one_plain_line() {
+        let err = b"fatal: '/tmp/x\x1b[2Jy' contains modified or untracked files\n";
+        let line = telling_line(err);
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(line.contains("contains modified"), "{line:?}");
+    }
+
     #[test]
     fn a_worktree_whose_ignored_files_cannot_be_listed_is_left_alone() {
         let r = saved_repo();
@@ -3048,6 +3191,57 @@ mod tests {
         .unwrap();
         assert_eq!(v["results"][0]["ok"], true, "{v}");
         assert!(!r.wt.exists());
+    }
+
+    /// The agent surfaces (MCP, web) reach the same rule: an ignored `.env`
+    /// that lives nowhere else is named in the preview and keeps the folder
+    /// through a confirmed removal, reported as skipped, never as removed.
+    #[test]
+    fn the_dispatcher_keeps_a_worktree_that_holds_an_ignored_file_and_names_it() {
+        use serde_json::json;
+        let r = saved_repo();
+        ignore_in_every_worktree(&r, &[".env"]);
+        std::fs::write(r.wt.join(".env"), "API_KEY=secret\n").unwrap();
+        assert_eq!(git_in(&r.wt, &["status", "--porcelain"]), "");
+        let mut repos = cohors_core::demo::fleet(NOW);
+        repos.truncate(1);
+        repos[0].error = None;
+        repos[0].path = Some(r.main.clone());
+        repos[0].remote_url = Some("git@example.com:acme/shop.git".into());
+        repos[0].worktrees = vec![saved(&r)];
+        let writes = crate::Caps {
+            allow_writes: true,
+            allow_run: false,
+        };
+        let call = |extra: serde_json::Value, caps: crate::Caps| {
+            let mut args = json!({"selector": {"all": true}, "worktrees": true});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            crate::dispatch(
+                "remove_worktree",
+                &args,
+                &repos,
+                caps,
+                &[],
+                0,
+                NOW,
+                "cohors test",
+            )
+            .unwrap()
+        };
+
+        let preview = call(json!({"dry_run": true}), crate::Caps::default());
+        let line = preview["repos"][0]["worktrees"][0].as_str().unwrap();
+        assert!(line.contains("left alone"), "{line}");
+        assert!(line.contains(".env"), "{line}");
+
+        let v = call(json!({"confirm": true}), writes);
+        let result = &v["results"][0];
+        assert_eq!(result["ok"], false, "{v}");
+        assert_eq!(result["skipped"], true, "{v}");
+        assert!(result["message"].as_str().unwrap().contains(".env"), "{v}");
+        assert!(r.wt.join(".env").exists(), "the ignored file must survive");
     }
 
     #[test]

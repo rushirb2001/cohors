@@ -554,6 +554,39 @@ mod tests {
         );
     }
 
+    /// Save and remove finishes the save, and then the removal keeps the
+    /// folder when it holds an ignored file that lives nowhere else (git does
+    /// not count it as a change, so the saved worktree looks clean): the work
+    /// is on the remote and the file is still there, named in the step.
+    #[test]
+    fn save_and_remove_keeps_a_worktree_that_holds_an_ignored_file_found_nowhere_else() {
+        let f = fixture();
+        // Ignored in every worktree, through the repository's own exclude file.
+        std::fs::write(f.main.join(".git/info/exclude"), ".env\n").unwrap();
+        std::fs::write(f.agent.join(".env"), "TOKEN=hunter2\n").unwrap();
+        std::fs::write(f.agent.join("new.txt"), "x\n").unwrap();
+        let (item, option) = leftover_with(&f, OptionKind::SaveAndRemove);
+        let result = run(&item, &option, "wip: saved first");
+        let statuses: Vec<Status> = result.steps.iter().map(|s| s.status).collect();
+        assert_eq!(
+            statuses,
+            [Status::Ok, Status::Ok, Status::Skipped],
+            "{result:?}"
+        );
+        assert!(result.steps[2].message.contains(".env"), "{result:?}");
+        assert!(result.steps[2].message.contains("left alone"), "{result:?}");
+        // The save happened and the secret file was not touched.
+        assert_eq!(
+            git_out(&f.remote, &["log", "-1", "--format=%s", "worktree-agent-a"]),
+            "wip: saved first"
+        );
+        assert_eq!(
+            std::fs::read_to_string(f.agent.join(".env")).unwrap(),
+            "TOKEN=hunter2\n"
+        );
+        assert!(f.agent.join("new.txt").exists());
+    }
+
     #[test]
     fn a_step_that_fails_stops_the_rest_so_nothing_is_removed_after_a_save_that_did_not_happen() {
         let f = fixture();

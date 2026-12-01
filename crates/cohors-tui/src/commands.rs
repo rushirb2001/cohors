@@ -2312,7 +2312,10 @@ pub fn run_action(
             } else {
                 sgr(color, "31", "✗")
             };
-            println!("    {mark} {message}");
+            // The words may carry a name an agent or a build tool chose (an
+            // ignored file's, a branch's): none of it may reach the terminal
+            // as a control sequence. (The JSON below escapes it.)
+            println!("    {mark} {}", crate::ui::text::safe(&message));
             let _ = std::io::stdout().flush();
         }
         results.push(serde_json::json!({ "repo": name, "id": id, "ok": good, "skipped": left_alone, "message": message }));
@@ -3623,7 +3626,7 @@ fn print_targets(targets: &[&cohors_core::RepoSnapshot], action: Option<&CliActi
         // removal is only about them: say how, so nothing is deleted unseen.
         if let Some(action) = action {
             for line in worktree_lines(action, s, now) {
-                println!("        {}", dim(color, &line));
+                println!("        {}", dim(color, &crate::ui::text::safe(&line)));
             }
         }
     }

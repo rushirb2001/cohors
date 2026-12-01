@@ -92,7 +92,7 @@ pub fn clean_request(text: &str) -> String {
 /// out whole English sentences that no screen shows but a language model
 /// reads ("ASCII smuggling"). A branch name is somebody else's text, so every
 /// one of these is dropped, not just the zero-width and direction marks.
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(
         c,
         // Soft hyphen.

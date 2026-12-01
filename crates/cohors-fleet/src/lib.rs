@@ -30,7 +30,7 @@ pub use detail::{DetailBundle, detail_bundle};
 pub use detect::{Candidate, candidates, detect_roots};
 pub use leftovers::leftovers;
 pub use message::{draft_messages, message_basis};
-pub use options::{options_report, sessions_for_guidance, sessions_of};
+pub use options::{note_ignored_files, options_report, sessions_for_guidance, sessions_of};
 pub use overview::{
     LaunchpadBundle, fleet_commits, launchpad_bundle, overview, overview_with_sessions,
 };

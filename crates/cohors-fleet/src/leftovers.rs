@@ -23,6 +23,9 @@ pub fn leftovers(snapshots: &[RepoSnapshot], home: Option<&Path>, now: i64) -> L
     // it, so the screen, `cohors leftovers --json` and every confirmation
     // start from the same one. Only rows with something to commit read git.
     for row in found.behind.iter_mut().chain(found.here.iter_mut()) {
+        // A removal that ignored files would make the write layer refuse is
+        // named and not recommended, so "clear all" never leads with it.
+        crate::options::note_ignored_files(&mut row.report);
         crate::message::draft_messages(&mut row.report, row.has_remote);
     }
     found

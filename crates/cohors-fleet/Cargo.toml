@@ -19,6 +19,9 @@ cohors-core = { workspace = true }
 cohors-config = { workspace = true }
 cohors-git = { workspace = true }
 cohors-github = { workspace = true }
+# Only to ask the removal rule which ignored files it would refuse over, so the
+# options it lists agree with the removal itself (see `note_ignored_files`).
+cohors-actions = { workspace = true }
 cohors-launchpad = { workspace = true }
 camino = { workspace = true }
 serde = { workspace = true }

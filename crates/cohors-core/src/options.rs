@@ -684,6 +684,41 @@ impl Cmd {
 /// The placeholder for a commit message: the person's to write.
 const MESSAGE: &str = "<message>";
 
+/// What every removal step says about ignored files before anyone has looked
+/// inside the folder; [`OptionsReport::hold_back_removal`] replaces it with the
+/// names of the files that make the removal refuse.
+const BUILD_FOLDERS_NOTE: &str = "ignored build folders go with it";
+
+/// How many ignored names a sentence lists before it says "and N more".
+pub const IGNORED_NAMES_SHOWN: usize = 4;
+
+/// A name read off a disk (a file git ignores, a folder) made safe to put in a
+/// sentence that reaches a terminal: control characters become `?` and the
+/// invisible formatting characters (a right-to-left override, a zero-width
+/// space) are dropped, so a name an agent or a build tool chose can never move
+/// the cursor, clear the screen or restyle a line a person is reading.
+pub fn printable(name: &str) -> String {
+    name.chars()
+        .filter(|c| !crate::handback::invisible(*c))
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// `a, b, c` and, past `shown`, `a, b, c, d and 2 more`. The names are
+/// [`printable`] already.
+pub fn name_list(names: &[String], shown: usize) -> String {
+    let head = names
+        .iter()
+        .take(shown)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match names.len().saturating_sub(shown) {
+        0 => head,
+        more => format!("{head} and {more} more"),
+    }
+}
+
 /// An option under construction.
 struct Draft {
     kind: OptionKind,
@@ -895,12 +930,13 @@ impl Ctx<'_> {
             .step(
                 "remove_worktree",
                 // This engine reads the model, which cannot see ignored files
-                // (git does not count them as changes), so the step says what
-                // the removal does about them instead of promising a clean
-                // delete: build folders go with it, anything else ignored
-                // (a `.env`) makes `remove-worktree` refuse and name the files.
+                // (git does not count them as changes), so the step only says
+                // what is always true: build folders go with the folder. An
+                // adapter that can look inside the folder names any other
+                // ignored file that makes the removal refuse, in place of
+                // this sentence (see [`OptionsReport::hold_back_removal`]).
                 format!(
-                    "the folder {} (git worktree remove{branch_note}; ignored build folders go with it, and it is refused while it holds other ignored files such as .env)",
+                    "the folder {} (git worktree remove{branch_note}; {BUILD_FOLDERS_NOTE})",
                     self.facts.path
                 ),
             )
@@ -1308,6 +1344,68 @@ impl OptionsReport {
         }
     }
 
+    /// Say what the model cannot see: the worktree holds ignored files (a
+    /// `.env`, a local settings file) that exist nowhere else, `files` being
+    /// their names as the write layer lists them (see `ignored_content` in
+    /// `cohors-actions`). Removing the folder would delete them, so the write
+    /// layer refuses; an option that ends in that removal (remove, push and
+    /// remove, save and remove) is therefore not what to recommend.
+    ///
+    /// Each such option names the files in its removal step and in its `why`,
+    /// and goes behind the options that can be carried out, so the first one
+    /// (and the recommended) is always something that works. When that leaves
+    /// the plain "look at it" option in front, it says what to look at. Does
+    /// nothing for an empty `files`, and is safe to call twice.
+    pub fn hold_back_removal(&mut self, files: &[String]) {
+        if files.is_empty() {
+            return;
+        }
+        let held = format!(
+            "it holds ignored files that exist nowhere else ({})",
+            name_list(files, IGNORED_NAMES_SHOWN)
+        );
+        let marker = format!("; {BUILD_FOLDERS_NOTE})");
+        let was_first = self.options.first().map(|o| o.kind);
+        let mut holds = vec![false; self.options.len()];
+        for (option, hold) in self.options.iter_mut().zip(&mut holds) {
+            let Some(step) = option
+                .steps
+                .iter_mut()
+                .find(|s| s.verb == "remove_worktree")
+            else {
+                continue;
+            };
+            *hold = true;
+            // The first call swaps the generic sentence for the names; a
+            // second finds it gone and changes nothing.
+            if step.touches.contains(&marker) {
+                step.touches = step
+                    .touches
+                    .replace(&marker, &format!("; refused, because {held})"));
+                option.why = format!("{}; but a removal is refused: {held}", option.why);
+            }
+        }
+        // Stable: the options that can be carried out keep their order, then
+        // the held ones, in theirs.
+        let (mut ready, held_options): (Vec<_>, Vec<_>) = std::mem::take(&mut self.options)
+            .into_iter()
+            .zip(holds)
+            .partition(|(_, hold)| !hold);
+        ready.extend(held_options);
+        self.options = ready.into_iter().map(|(option, _)| option).collect();
+        for (i, option) in self.options.iter_mut().enumerate() {
+            option.recommended = i == 0;
+        }
+        if let Some(lead) = self.options.first_mut()
+            && lead.kind == OptionKind::Open
+            && was_first != Some(OptionKind::Open)
+        {
+            lead.why = format!(
+                "{held}; look at them first, and move or delete what should not go with the folder"
+            );
+        }
+    }
+
     /// The messages a confirmation of `option` offers: the drafted one first
     /// (the default), the placeholder, and a blank for the person's own.
     /// Empty for an option that does not commit.
@@ -1598,6 +1696,144 @@ mod tests {
             .find(|o| o.kind == OptionKind::PushAndRemove)
             .unwrap();
         assert!(!both.command.contains("--just-saved"), "{}", both.command);
+    }
+
+    fn report_for(remote: bool, w: LinkedWorktree) -> OptionsReport {
+        let r = repo(remote, vec![w]);
+        let target = Target::linked(&r, &r.worktrees[0]);
+        report(&target, &[], NOW)
+    }
+
+    fn names(files: &[&str]) -> Vec<String> {
+        files.iter().map(|f| f.to_string()).collect()
+    }
+
+    /// The model cannot see ignored files, so a pushed, quiet worktree is
+    /// offered a removal. Once an adapter has looked inside and found a `.env`,
+    /// that removal is named as refused and goes behind "look at it", which
+    /// then leads and says what to look at: the recommendation is always
+    /// something that can be carried out.
+    #[test]
+    fn a_removal_that_would_be_refused_for_an_ignored_file_is_named_and_not_recommended() {
+        let mut rep = report_for(true, wt(0, 0, None, DAY));
+        assert_eq!(kinds(&rep.options), [OptionKind::Remove, OptionKind::Open]);
+        // Nothing has looked inside yet: only what is always true is said.
+        let before = rep.options[0].steps[0].touches.clone();
+        assert!(
+            before.contains("ignored build folders go with it"),
+            "{before}"
+        );
+        assert!(!before.contains("such as .env"), "{before}");
+
+        rep.hold_back_removal(&names(&[".env"]));
+        check_shape(&rep.options);
+        assert_eq!(kinds(&rep.options), [OptionKind::Open, OptionKind::Remove]);
+        let (open, remove) = (&rep.options[0], &rep.options[1]);
+        assert!(open.recommended && !remove.recommended);
+        assert!(open.why.contains(".env"), "{}", open.why);
+        assert!(open.why.contains("exist nowhere else"), "{}", open.why);
+        // The removal stays on the list, naming what holds it back.
+        let step = &remove.steps[0].touches;
+        assert!(step.contains(".env") && step.contains("refused"), "{step}");
+        assert!(!step.contains("go with it"), "{step}");
+        assert!(remove.why.contains(".env"), "{}", remove.why);
+        assert!(remove.writes && remove.removes_files);
+
+        // Safe to say twice: nothing is repeated or re-ordered.
+        let once = rep.clone();
+        rep.hold_back_removal(&names(&[".env"]));
+        assert_eq!(rep, once);
+    }
+
+    /// Nothing found, nothing changed: an empty list leaves the options as the
+    /// engine made them.
+    #[test]
+    fn no_ignored_files_leave_the_options_alone() {
+        let rep = report_for(true, wt(0, 0, None, DAY));
+        let mut looked = rep.clone();
+        looked.hold_back_removal(&[]);
+        assert_eq!(looked, rep);
+        // And a checkout with no removal on its list has nothing to hold back.
+        let mut waiting = report_for(true, wt(2, 0, Some(60), DAY));
+        let same = waiting.clone();
+        waiting.hold_back_removal(&names(&[".env"]));
+        assert_eq!(waiting, same);
+    }
+
+    /// The chains that end in a removal are held back too, behind what can be
+    /// carried out, and a leader that still works keeps its place.
+    #[test]
+    fn the_chains_that_end_in_a_removal_follow_the_options_that_can_be_carried_out() {
+        let mut saving = report_for(true, wt(3, 0, Some(2 * HOUR), DAY));
+        assert_eq!(
+            kinds(&saving.options),
+            [
+                OptionKind::Save,
+                OptionKind::SaveAndRemove,
+                OptionKind::Stash,
+                OptionKind::Open
+            ]
+        );
+        let lead_why = saving.options[0].why.clone();
+        saving.hold_back_removal(&names(&[".env", "secrets/prod.key"]));
+        check_shape(&saving.options);
+        assert_eq!(
+            kinds(&saving.options),
+            [
+                OptionKind::Save,
+                OptionKind::Stash,
+                OptionKind::Open,
+                OptionKind::SaveAndRemove
+            ]
+        );
+        // The leader is not touched: it was never held.
+        assert_eq!(saving.options[0].why, lead_why);
+        let chain = saving.options.last().unwrap();
+        let removal = chain.steps.last().unwrap();
+        assert_eq!(removal.verb, "remove_worktree");
+        assert!(
+            removal.touches.contains(".env, secrets/prod.key"),
+            "{removal:?}"
+        );
+        // The save before it still reads as it did.
+        assert!(!chain.steps[0].touches.contains("refused"), "{chain:?}");
+
+        let mut pushing = report_for(true, wt(0, 2, None, DAY));
+        pushing.hold_back_removal(&names(&[".env"]));
+        check_shape(&pushing.options);
+        assert_eq!(pushing.options[0].kind, OptionKind::Push);
+        assert_eq!(
+            pushing.options.last().map(|o| o.kind),
+            Some(OptionKind::PushAndRemove)
+        );
+        assert!(pushing.options.last().unwrap().why.contains(".env"));
+    }
+
+    /// A long list is cut, saying how many more.
+    #[test]
+    fn many_ignored_files_are_listed_up_to_a_few_and_counted() {
+        let many: Vec<String> = (1..=7).map(|n| format!("secret-{n}.env")).collect();
+        let mut rep = report_for(true, wt(0, 0, None, DAY));
+        rep.hold_back_removal(&many);
+        let why = &rep.options[0].why;
+        assert!(
+            why.contains("secret-1.env, secret-2.env, secret-3.env, secret-4.env and 3 more"),
+            "{why}"
+        );
+        assert!(!why.contains("secret-5.env"), "{why}");
+        assert_eq!(name_list(&many[..2], 4), "secret-1.env, secret-2.env");
+    }
+
+    /// A name read off a disk reaches a terminal in a sentence, so it carries
+    /// no control or invisible character.
+    #[test]
+    fn a_name_from_a_disk_is_made_printable() {
+        let hostile = ".evil\u{1b}[2J\u{1b}[31mPWNED\u{7}\u{202e}txt\u{200b}";
+        let clean = printable(hostile);
+        assert_eq!(clean, ".evil?[2J?[31mPWNED?txt");
+        assert!(!clean.chars().any(|c| c.is_control()));
+        assert_eq!(printable("plain name.txt"), "plain name.txt");
+        assert_eq!(printable("naïve café 日本"), "naïve café 日本");
     }
 
     /// The only option whose chain makes a commit of its own says so, and only

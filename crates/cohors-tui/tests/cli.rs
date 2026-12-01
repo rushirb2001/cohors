@@ -1311,6 +1311,183 @@ fn remove_worktree_leaves_unsaved_work_and_removes_a_saved_worktree() {
     assert!(String::from_utf8_lossy(&branches.stdout).contains("worktree-agent-a"));
 }
 
+/// Make git ignore `patterns` in every worktree of `repo` without touching a
+/// tracked file: `.git/info/exclude` is shared by the linked worktrees, so each
+/// one's `git status` stays empty, which is exactly why an ignored file is
+/// dangerous (git calls the worktree clean and `git worktree remove` deletes it).
+fn ignore_everywhere(repo: &Path, patterns: &[&str]) {
+    let exclude = repo.join(".git/info/exclude");
+    let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
+    for pattern in patterns {
+        text.push_str(pattern);
+        text.push('\n');
+    }
+    std::fs::write(&exclude, text).unwrap();
+}
+
+/// A pushed, quiet worktree is the one `cohors options` ranks "remove" first.
+/// If an ignored `.env` lives in it, removing it would delete a file that exists
+/// nowhere else, and git itself would not object (the worktree is "clean"). The
+/// preview, the confirmation and the removal must all say so and keep it, and
+/// only rebuildable folders (`node_modules/`) may go with the folder, named.
+#[test]
+fn remove_worktree_keeps_an_ignored_file_that_lives_nowhere_else_and_names_it() {
+    let base = TempDir::new().unwrap();
+    let (repo, agent) = repo_with_left_behind_worktree(base.path());
+    git(&agent, &["push", "-q", "-u", "origin", "worktree-agent-a"]);
+    ignore_everywhere(&repo, &[".env", "node_modules/"]);
+    std::fs::write(agent.join(".env"), "API_KEY=sekret\n").unwrap();
+    std::fs::create_dir_all(agent.join("node_modules/pkg")).unwrap();
+    std::fs::write(agent.join("node_modules/pkg/index.js"), "x").unwrap();
+    // The trap: nothing git reports is out of the ordinary.
+    assert_eq!(git_out(&agent, &["status", "--porcelain"]), "");
+    let cache = TempDir::new().unwrap();
+    let remove = |extra: &[&str]| {
+        let mut args = vec!["remove-worktree", "api/agent-a"];
+        args.extend_from_slice(extra);
+        isolated(cache.path(), base.path(), &args)
+    };
+
+    // The options look inside the folder: the removal that is certain to be
+    // refused names the file and is not what is recommended, in `options`
+    // and in `leftovers` alike (its "clear all" carries out each row's first
+    // option).
+    let report = options_json(cache.path(), base.path(), "api/agent-a");
+    let options = report["options"].as_array().unwrap();
+    assert_eq!(options[0]["kind"], "open", "{report}");
+    assert_eq!(options[0]["recommended"], true);
+    assert!(
+        options[0]["why"].as_str().unwrap().contains(".env"),
+        "{report}"
+    );
+    let removal = options
+        .iter()
+        .find(|o| o["kind"] == "remove")
+        .expect("the removal stays listed, held back");
+    assert_eq!(removal["recommended"], false);
+    let step = removal["steps"][0]["touches"].as_str().unwrap();
+    assert!(step.contains(".env") && step.contains("refused"), "{step}");
+    let left = isolated(cache.path(), base.path(), &["leftovers", "--json"])
+        .assert()
+        .success();
+    let left: serde_json::Value = serde_json::from_str(&stdout_of(&left)).unwrap();
+    let row = left["behind"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["report"]["target"] == "api/agent-a")
+        .expect("the worktree is left behind");
+    assert_eq!(row["report"]["options"][0]["kind"], "open", "{row}");
+
+    // The preview names the file and says the worktree stays.
+    let out = remove(&["--dry-run", "--json"]).assert().success();
+    let preview: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let line = preview["targets"][0]["worktrees"][0].as_str().unwrap();
+    assert!(line.contains("left alone"), "{line}");
+    assert!(line.contains(".env"), "{line}");
+    assert!(line.contains("exist nowhere else"), "{line}");
+
+    // `--yes` leaves it: skipped, never ok, the file and the folder intact.
+    let out = remove(&["--yes", "--json"]).assert().success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(result["ok"], 0, "{result}");
+    assert_eq!(result["skipped"], 1, "{result}");
+    assert_eq!(result["failed"], 0, "{result}");
+    let message = result["results"][0]["message"].as_str().unwrap();
+    assert!(message.contains(".env"), "{message}");
+    assert_eq!(
+        std::fs::read_to_string(agent.join(".env")).unwrap(),
+        "API_KEY=sekret\n",
+        "the ignored file must survive"
+    );
+    assert!(agent.join("node_modules/pkg/index.js").exists());
+
+    // With the `.env` dealt with, only a rebuildable folder is left; the
+    // preview names it as going too, and the removal goes ahead. The options
+    // lead with the removal again.
+    std::fs::remove_file(agent.join(".env")).unwrap();
+    let report = options_json(cache.path(), base.path(), "api/agent-a");
+    assert_eq!(report["options"][0]["kind"], "remove", "{report}");
+    let step = report["options"][0]["steps"][0]["touches"]
+        .as_str()
+        .unwrap();
+    assert!(
+        !step.contains(".env") && !step.contains("refused"),
+        "{step}"
+    );
+    let out = remove(&["--dry-run", "--json"]).assert().success();
+    let preview: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let line = preview["targets"][0]["worktrees"][0].as_str().unwrap();
+    assert!(line.contains("remove the folder"), "{line}");
+    assert!(
+        line.contains("also deletes its ignored node_modules/"),
+        "{line}"
+    );
+    assert!(agent.exists(), "a preview removes nothing");
+    let out = remove(&["--yes", "--json"]).assert().success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(result["ok"], 1, "{result}");
+    assert!(!agent.exists(), "the folder should be gone");
+}
+
+/// The name of an ignored file is the agent's to choose, and `remove-worktree`
+/// names it at the moment a person reads whether to delete. A name made of
+/// escape sequences (clear the screen, restyle what follows) must be printed
+/// as plain text by the dry run and by the removal, human output or JSON.
+#[test]
+fn an_ignored_file_named_with_escape_sequences_cannot_restyle_the_terminal() {
+    let base = TempDir::new().unwrap();
+    let (repo, agent) = repo_with_left_behind_worktree(base.path());
+    git(&agent, &["push", "-q", "-u", "origin", "worktree-agent-a"]);
+    ignore_everywhere(&repo, &[".evil*"]);
+    let evil = ".evil\u{1b}[2J\u{1b}[31mPWNED\u{1b}[0m";
+    std::fs::write(agent.join(evil), "x").unwrap();
+    assert_eq!(git_out(&agent, &["status", "--porcelain"]), "");
+    let cache = TempDir::new().unwrap();
+    let remove = |extra: &[&str]| {
+        let mut args = vec!["remove-worktree", "api/agent-a"];
+        args.extend_from_slice(extra);
+        isolated(cache.path(), base.path(), &args)
+    };
+    let no_escape = |what: &str, text: &str| {
+        assert!(
+            !text.contains('\u{1b}'),
+            "{what} printed an escape: {text:?}"
+        );
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{what} printed a control character: {text:?}"
+        );
+    };
+
+    // The human dry run and the human removal name the file, as plain text.
+    let out = remove(&["--dry-run"]).assert().success();
+    let text = stdout_of(&out);
+    assert!(text.contains("left alone"), "{text}");
+    assert!(text.contains("PWNED"), "{text}");
+    no_escape("the dry run", &text);
+    let out = remove(&["--yes"]).assert().success();
+    let text = stdout_of(&out);
+    assert!(text.contains("PWNED"), "{text}");
+    no_escape("the removal", &text);
+    no_escape("the removal's errors", &stderr_of(&out));
+
+    // The options say it without the bytes too, in JSON and as a report.
+    let report = options_json(cache.path(), base.path(), "api/agent-a");
+    let json = report.to_string();
+    assert!(json.contains("PWNED"), "{json}");
+    assert!(!json.contains("\\u001b"), "{json}");
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["options", "api/agent-a", "--report"],
+    )
+    .assert()
+    .success();
+    no_escape("the options report", &stdout_of(&out));
+    assert!(agent.join(evil).exists(), "the file must survive");
+}
+
 #[test]
 fn a_commit_that_only_skipped_a_worktree_is_not_counted_as_ok() {
     let base = TempDir::new().unwrap();
@@ -2005,6 +2182,102 @@ fn a_merge_paused_in_a_named_worktree_is_left_alone() {
     assert_eq!(git_out(&agent, &["log", "-1", "--format=%H"]), before);
     assert!(agent.join("wip.txt").exists());
     drop(repo);
+}
+
+/// Put one commit (`upstream.txt`) on the remote's `worktree-agent-a` from a
+/// second clone (in `elsewhere`, outside the scanned root), so the agent's
+/// worktree has something to fast-forward to.
+fn someone_pushes_to_the_agent_branch(elsewhere: &Path, base: &Path, agent: &Path) {
+    git(agent, &["push", "-q", "-u", "origin", "worktree-agent-a"]);
+    let other = elsewhere.join("other");
+    let remote = base.join("origin.git");
+    git(
+        elsewhere,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["checkout", "-q", "worktree-agent-a"]);
+    std::fs::write(other.join("upstream.txt"), "from upstream").unwrap();
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-q", "-m", "upstream work"]);
+    git(&other, &["push", "-q", "origin", "worktree-agent-a"]);
+}
+
+/// A pull writes files under an agent as surely as a commit or a stash does, so
+/// naming the worktree (`cohors pull api/agent-a`) goes through the same guard:
+/// left alone while its files may be changing, while a merge is paused in it,
+/// and only then fast-forwarded. A fetch writes no file in the worktree, so it
+/// is never held back and never lands anything.
+#[test]
+fn a_pull_on_a_named_worktree_keeps_the_guard_against_writing_under_an_agent() {
+    let base = TempDir::new().unwrap();
+    let elsewhere = TempDir::new().unwrap();
+    let repo = repo_with_remote(base.path());
+    let agent = add_worktree(&repo, "agent-a");
+    someone_pushes_to_the_agent_branch(elsewhere.path(), base.path(), &agent);
+    let cache = TempDir::new().unwrap();
+    let run = |verb: &str| {
+        let out = isolated(
+            cache.path(),
+            base.path(),
+            &[verb, "api/agent-a", "--yes", "--json"],
+        )
+        .assert()
+        .success();
+        serde_json::from_str::<serde_json::Value>(&stdout_of(&out)).unwrap()
+    };
+    let landed = || agent.join("upstream.txt").exists();
+    let before = git_out(&agent, &["log", "-1", "--format=%H"]);
+
+    // A file the agent wrote a moment ago: it may be mid-edit.
+    std::fs::write(agent.join("wip.txt"), "half done").unwrap();
+    let result = run("pull");
+    assert_eq!(result["skipped"], 1, "{result}");
+    assert_eq!(result["ok"], 0, "{result}");
+    let message = result["results"][0]["message"].as_str().unwrap();
+    assert!(message.contains("left alone"), "{message}");
+    assert!(!landed(), "nothing may land under the agent");
+    assert!(agent.join("wip.txt").exists());
+
+    // A fetch is not a write in the folder: it goes ahead and lands nothing.
+    let result = run("fetch");
+    assert_eq!(result["ok"], 1, "{result}");
+    assert!(!landed(), "a fetch never updates the files");
+    assert_eq!(git_out(&agent, &["log", "-1", "--format=%H"]), before);
+
+    // A change time nobody can read (the only change is a deleted file) counts
+    // as recent too: fail closed.
+    std::fs::remove_file(agent.join("wip.txt")).unwrap();
+    std::fs::remove_file(agent.join("README.md")).unwrap();
+    let result = run("pull");
+    assert_eq!(result["skipped"], 1, "of unknown age: {result}");
+    assert!(!landed());
+    assert!(!agent.join("README.md").exists());
+
+    // Quiet for an hour, but a merge is paused in it: someone's work.
+    std::fs::write(agent.join("wip.txt"), "done").unwrap();
+    git(&agent, &["checkout", "-q", "--", "README.md"]);
+    age_file(&agent.join("wip.txt"), 3600);
+    let marker = git_out(&agent, &["rev-parse", "--git-path", "MERGE_HEAD"]);
+    let marker = agent.join(marker.trim());
+    std::fs::write(&marker, "0000000000000000000000000000000000000000\n").unwrap();
+    let result = run("pull");
+    assert_eq!(result["skipped"], 1, "{result}");
+    let message = result["results"][0]["message"].as_str().unwrap();
+    assert!(message.contains("a merge is in progress"), "{message}");
+    assert!(!landed());
+
+    // Quiet and nothing paused: the worktree's own to fast-forward.
+    std::fs::remove_file(&marker).unwrap();
+    let result = run("pull");
+    assert_eq!(result["ok"], 1, "{result}");
+    assert!(landed(), "a quiet worktree is fast-forwarded");
+    assert_ne!(git_out(&agent, &["log", "-1", "--format=%H"]), before);
+    assert!(agent.join("wip.txt").exists());
 }
 
 /// One repository on its own: its worktrees are separate rows, and the

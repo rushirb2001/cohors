@@ -26,12 +26,12 @@ mod runner;
 // crate-internal — only `dispatch` composes it, so it can change freely.
 pub use dispatch::{Caps, dispatch};
 pub use git::{
-    ACTIVE_WORKTREE_SECS, CommitOptions, Outcome, RemovalStep, RemoveOptions, commit,
-    commit_linked, commit_repo, commit_row, commit_with, fetch, interrupt_flag, nested_checkouts,
-    never_prompt, paths_to_commit, pull_ff, pull_linked, pull_row, push, push_branch, push_linked,
-    push_repo, push_row, removal_preview, removal_steps, remove_blocker, remove_worktree,
-    remove_worktrees, run_command, secret_paths, stash_linked, stash_push, stash_row,
-    worktree_preview,
+    ACTIVE_WORKTREE_SECS, CommitOptions, IgnoredContent, Outcome, RemovalStep, RemoveOptions,
+    commit, commit_linked, commit_repo, commit_row, commit_with, fetch, ignored_content,
+    interrupt_flag, nested_checkouts, never_prompt, paths_to_commit, pull_ff, pull_linked,
+    pull_row, push, push_branch, push_linked, push_repo, push_row, removal_preview, removal_steps,
+    remove_blocker, remove_worktree, remove_worktrees, run_command, secret_paths, stash_linked,
+    stash_push, stash_row, worktree_preview,
 };
 pub use orchestrate::{removal_scope, worktree_block};
 pub use registry::{ActionDef, Tier, find as find_action, registry};
