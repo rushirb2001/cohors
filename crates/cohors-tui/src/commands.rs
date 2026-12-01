@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod connect;
+pub mod handback;
 pub mod hook;
 pub mod launchpad;
 pub mod leftovers;
@@ -1651,7 +1652,7 @@ pub const COMMAND_GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Agents and the launchpad",
         "start a coding agent, or serve your fleet to one",
-        &["agent", "launchpad", "mcp"],
+        &["agent", "handback", "launchpad", "mcp"],
     ),
     (
         "Other ways to look",

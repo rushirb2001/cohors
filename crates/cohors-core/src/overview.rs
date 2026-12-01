@@ -1374,6 +1374,10 @@ mod tests {
             (&guide.label, &guide.command, &guide.args),
             (&recommended.label, &recommended.command, &recommended.args)
         );
+        // The command is the hand-back flow, which shows the request, and not
+        // a bare resume that would ask the agent nothing.
+        assert_eq!(guide.command, "cohors handback a/agent-a");
+        assert_eq!(guide.args, ["handback", "a/agent-a"]);
         // The step is still about worktrees, and still no verb of its own.
         assert_eq!(step.verb, None);
 

@@ -40,8 +40,11 @@ enum Arg {
 
 /// How to start a session: `start` submits a prompt, `linked` does the same
 /// under a session id cohors chooses (so the conversation can be found again),
-/// `resume` re-enters a session by id. A runner that cannot do one of the last
-/// two has `None` there; cohors never pretends a capability a tool lacks.
+/// `resume` re-enters a session by id, and `resume_asking` does that AND hands
+/// it a first message (the "hand it back" request). A runner that cannot do
+/// one of the last three has `None` there; cohors never pretends a capability
+/// a tool lacks, and `resume_asking` is only claimed for a CLI whose syntax was
+/// checked against its own `--help`.
 #[derive(Debug, Clone, Copy)]
 pub struct Runner {
     /// Stable id used in `.cohors/repo.json` (`supports`) and on the CLI.
@@ -53,6 +56,7 @@ pub struct Runner {
     start: &'static [Arg],
     linked: Option<&'static [Arg]>,
     resume: Option<&'static [Arg]>,
+    resume_asking: Option<&'static [Arg]>,
 }
 
 /// Every runner cohors knows how to start.
@@ -70,6 +74,12 @@ pub const RUNNERS: [Runner; 4] = [
         start: &[Arg::Prompt],
         linked: Some(&[Arg::Lit("--session-id"), Arg::Session, Arg::Prompt]),
         resume: Some(&[Arg::Lit("--resume"), Arg::Session]),
+        // Checked against `claude --help` (2.1): `-r, --resume [value]` takes
+        // the session id, and the `[prompt]` positional after it is the first
+        // message of the reopened conversation (run with a made-up id it
+        // answers "No conversation found with session ID: <that id>", so the
+        // id was read as the resume value and the prompt as the prompt).
+        resume_asking: Some(&[Arg::Lit("--resume"), Arg::Session, Arg::Prompt]),
     },
     Runner {
         id: "codex",
@@ -80,6 +90,11 @@ pub const RUNNERS: [Runner; 4] = [
         start: &[Arg::Prompt],
         linked: None,
         resume: Some(&[Arg::Lit("resume"), Arg::Session]),
+        // Not claimed: whether `codex resume <id>` takes a first message could
+        // not be checked (`codex resume --help` was not available when this
+        // was written, and the published docs do not show it). A hand-back
+        // reopens the session and puts the request on the clipboard instead.
+        resume_asking: None,
     },
     Runner {
         id: "gemini-cli",
@@ -96,6 +111,7 @@ pub const RUNNERS: [Runner; 4] = [
             Arg::Prompt,
         ]),
         resume: None,
+        resume_asking: None,
     },
     Runner {
         id: "agy",
@@ -106,6 +122,8 @@ pub const RUNNERS: [Runner; 4] = [
         start: &[Arg::Lit("--prompt-interactive"), Arg::Prompt],
         linked: None,
         resume: Some(&[Arg::Lit("--conversation"), Arg::Session]),
+        // Not claimed: not checked against the real CLI.
+        resume_asking: None,
     },
 ];
 
@@ -194,6 +212,25 @@ pub fn exec_command(
     line
 }
 
+/// The same line for reopening a conversation and saying something first (a
+/// hand-back): `agent exec --resume` reads the request file and starts the
+/// runner on the session with the text as one argument, so no shell sees it.
+/// This is the form used under PowerShell, where a POSIX-style file read is not
+/// safe (see [`Shell`]).
+pub fn exec_resume_command(
+    shell: Shell,
+    cohors_exe: &str,
+    runner_id: &str,
+    request_file: &str,
+    session: &str,
+) -> String {
+    format!(
+        "{} --session {} --resume",
+        exec_command(shell, cohors_exe, runner_id, request_file, None),
+        shell.quote(session)
+    )
+}
+
 /// Make sure a prompt cannot be mistaken for a command-line flag.
 ///
 /// The prompt reaches the runner as one argument. Its text can come from a
@@ -213,12 +250,14 @@ pub fn guard_prompt(text: &str) -> String {
 }
 
 /// What to start: a new session with a prompt, the same under a chosen session
-/// id, or an existing session.
+/// id, an existing session, or an existing session with a first message (a
+/// hand-back).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launch<'a> {
     Start,
     Linked { session: &'a str },
     Resume { session: &'a str },
+    ResumeAsking { session: &'a str },
 }
 
 impl Runner {
@@ -232,11 +271,20 @@ impl Runner {
         self.resume.is_some()
     }
 
+    /// Can a session be re-entered by id with a first message in the same
+    /// command? (Only where the syntax was checked: see [`Runner`].)
+    pub fn can_resume_asking(&self) -> bool {
+        self.resume_asking.is_some()
+    }
+
     fn args(&self, launch: Launch<'_>) -> Option<(&'static [Arg], Option<String>)> {
         match launch {
             Launch::Start => Some((self.start, None)),
             Launch::Linked { session } => self.linked.map(|a| (a, Some(session.to_string()))),
             Launch::Resume { session } => self.resume.map(|a| (a, Some(session.to_string()))),
+            Launch::ResumeAsking { session } => {
+                self.resume_asking.map(|a| (a, Some(session.to_string())))
+            }
         }
     }
 
@@ -612,6 +660,71 @@ mod tests {
                 .is_none()
         );
         assert!(runner("nope").is_none());
+    }
+
+    #[test]
+    fn only_a_checked_runner_is_asked_something_on_resume() {
+        let claude = runner("claude-code").unwrap();
+        assert!(claude.can_resume_asking());
+        // The request is the last argument, after the session, as one word.
+        assert_eq!(
+            claude
+                .argv(
+                    Launch::ResumeAsking { session: "abc-123" },
+                    "You left 2 files."
+                )
+                .unwrap(),
+            ["--resume", "abc-123", "You left 2 files."]
+        );
+        // A request that read as a flag is held back from being one.
+        let guarded = claude
+            .argv(Launch::ResumeAsking { session: "abc-123" }, "--yolo")
+            .unwrap();
+        assert!(!guarded.last().unwrap().starts_with('-'));
+        // Everyone else can reopen (or cannot) but is never claimed to take a
+        // first message: that syntax was not verified.
+        for r in RUNNERS.iter().filter(|r| r.id != "claude-code") {
+            assert!(!r.can_resume_asking(), "{} claims a first message", r.id);
+            assert!(
+                r.argv(Launch::ResumeAsking { session: "s" }, "p").is_none(),
+                "{}",
+                r.id
+            );
+        }
+        // The shell form reads the request from a file, like every prompt.
+        assert_eq!(
+            claude
+                .shell_command(
+                    Shell::Posix,
+                    Launch::ResumeAsking { session: "abc-123" },
+                    "/tmp/r.md"
+                )
+                .unwrap(),
+            "claude --resume 'abc-123' \"$(cat '/tmp/r.md')\""
+        );
+        assert!(
+            claude
+                .shell_command(
+                    Shell::PowerShell,
+                    Launch::ResumeAsking { session: "abc-123" },
+                    "C:\\r.md"
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_resume_under_powershell_goes_through_cohors() {
+        assert_eq!(
+            exec_resume_command(
+                Shell::PowerShell,
+                "C:\\Tools\\cohors.exe",
+                "claude-code",
+                "C:\\t\\r.md",
+                "abc-123"
+            ),
+            "& 'C:\\Tools\\cohors.exe' agent exec --runner 'claude-code' --prompt-file 'C:\\t\\r.md' --session 'abc-123' --resume"
+        );
     }
 
     #[test]

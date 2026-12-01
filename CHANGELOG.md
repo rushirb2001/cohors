@@ -31,6 +31,50 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.14] — 2026-12-01
+
+### Added
+
+- Hand it back: work an agent left unfinished can go back to the conversation
+  that made it, opened where you are. `cohors handback <repo>[/<worktree>]`
+  shows what it will do (`Opens in` a new tab of your terminal, `Runs` the
+  agent's own command to reopen that conversation, `Asks it to` finish) and asks
+  `[y/N]`; piped, it only prints the command; `--json` gives a program the whole
+  plan. In the leftovers screen the "Hand back" option opens the same
+  confirmation: `enter` opens, `e` edits the request in place, `esc` goes back.
+- The request is one sentence built from counts and the branch name, for example
+  `You left 4 uncommitted files and 2 unpushed commits on claude/fix-login.
+  Finish the work, commit it with a clear message, and push the branch. Do not
+  force-push.` A session's title and a commit's subject are never put in it,
+  and a branch name is stripped of control characters and of every invisible
+  character (zero-width, direction marks, soft hyphens, variation selectors and
+  the hidden "tag" characters a model can read but a screen never shows).
+- It opens a new tab in Apple Terminal, iTerm, WezTerm, kitty (when remote
+  control is on) or cmux. In VS Code's terminal, in Ghostty, over ssh and in any
+  terminal cohors does not know, it copies the command and says exactly that.
+- Claude Code is reopened with the request as its first message
+  (`claude --resume <id> "<request>"`). A runner whose syntax cohors could not
+  check (Codex, agy) is reopened without a message and the request is copied for
+  you to paste, and the confirmation says so before you say yes. Where nothing
+  can be opened the clipboard holds the command, so the request is said in full
+  after it (wrapped on the leftovers screen) rather than lost. The conversation
+  is reopened in the folder it ran in, even a subfolder of the worktree, and
+  `cohors handback --json` fails with a reason, rather than printing a command
+  that would ask nothing, when it cannot save the request.
+- A hand-back option's command is `cohors handback <repo>[/<worktree>]` on every
+  surface that shows one (the overview and `cohors next`, `cohors options`, the
+  MCP `options`, `overview` and `next` tools, the web page), not a bare
+  `cohors agent --resume`, which would reopen the conversation with no request.
+  A plain "resume this conversation" suggestion still uses `agent --resume`.
+- The `options` tool in the MCP server marks a hand-back with the `request`, and
+  tells the calling agent that no window was opened: it acts on the request
+  itself only if the user asked it to hand the work back or finish it, or it can
+  tell from its own conversation that it made the work, and otherwise shows the
+  options and lets the user choose. In the VS Code extension, a
+  "Hand back" button on a conversation to resume and the command "cohors: Hand
+  work back to the agent that made it" open a terminal at the worktree running
+  the resume command, after a confirmation that shows the same three lines.
+
 ## [0.9.13] — 2026-12-01
 
 ### Added

@@ -925,8 +925,11 @@
   function suggestion(s, index, now) {
     const ref = { do: "suggestion", index, command: s.command };
     const who = s.session ? `${esc(RUNNER_NAME[s.session.runner] || s.session.runner)} · ${esc(ago(s.session.last_active, now))} · ` : "";
+    // A conversation can also be handed its unfinished work back: the host asks
+    // cohors where that work is and what to ask, and shows it before opening.
     const go = s.kind === "resume" && s.session
       ? btn("Resume", { ...ref, act: "resume" }, { title: "Reopen this conversation in a terminal" })
+        + btn("Hand back", { ...ref, act: "handback" }, { title: "Ask this agent to finish the work it left (you see what it will be asked first)" })
       : btn("Run", { ...ref, act: "run" }, { title: "Type the command into a terminal (Enter runs it)" });
     return `<div class="sug"><span class="l1"><span class="kind">${esc(KIND_WORD[s.kind] || s.kind)}</span><span class="t say">${esc(s.title)}</span></span>`
       + `<span class="l2">${who}${esc(s.why)}</span>`

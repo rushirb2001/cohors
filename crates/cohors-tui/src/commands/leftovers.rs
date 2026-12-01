@@ -143,6 +143,9 @@ pub fn run_screen(loaded: Loaded, mut rescan: impl FnMut() -> Loaded) -> Result<
     cohors_actions::never_prompt();
     let _guard = FullScreen::enter()?;
     let mut state = State::new(loaded, now_secs());
+    // Where a hand-back opens: the terminal this is running in.
+    let env = crate::launcher::current_env();
+    state.opens_in = crate::launcher::detect(&env);
     let (tx, rx) = mpsc::channel::<(usize, ItemResult)>();
     let mut lit = true;
     // The last draw's rows, to place a click in it.
@@ -210,6 +213,7 @@ pub fn run_screen(loaded: Loaded, mut rescan: impl FnMut() -> Loaded) -> Result<
                 state.finish_if_done();
             }
             Effect::Rescan => state.reload(rescan(), now_secs()),
+            Effect::HandBack { item, request } => hand_back(&mut state, item, &request, &env),
         }
     };
     Ok((exit, state.loaded))
@@ -251,6 +255,35 @@ fn click(
         Some(hit) => state.click_row(hit),
         None => Effect::None,
     }
+}
+
+/// Hand item `item` back to the agent that made it: open its conversation
+/// where the person is (or copy the command where that is not possible), and
+/// say on the list what was done. Opening is a process spawn and cannot stall
+/// the screen: the launcher waits only for the short command that asks the
+/// terminal for a tab.
+fn hand_back(state: &mut State, item: usize, request: &str, env: &crate::launcher::Env) {
+    let Some(l) = state.loaded.leftovers.get(item) else {
+        return;
+    };
+    let target = l.report.target.clone();
+    let plan = match super::handback::plan_for(&l.report, Some(request)) {
+        Ok(plan) => plan,
+        Err(why) => {
+            state.notice = Some(why);
+            return;
+        }
+    };
+    let home = cohors_fleet::launchpad::launchpad_home();
+    let outcome = super::handback::open(
+        &target,
+        &plan,
+        state.opens_in,
+        env,
+        home.as_deref(),
+        now_secs(),
+    );
+    state.handed_back(outcome.say(&plan.label));
 }
 
 /// Read what item `item` holds and show it.

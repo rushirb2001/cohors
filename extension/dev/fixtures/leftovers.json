@@ -1,0 +1,56 @@
+{
+  "behind": [
+    {
+      "group": "left_behind",
+      "report": {
+        "target": "payments/idempotency",
+        "repo": "payments",
+        "worktree": "idempotency",
+        "path": "/home/dev/code/payments/.claude/worktrees/idempotency",
+        "branch": "claude/idempotency",
+        "maker": "claude",
+        "state": "4 uncommitted files, 2 commits not pushed",
+        "session": {
+          "runner": "claude-code",
+          "id": "6f1c2b7e-3a54-4d1e-9c0f-2b8a7d5e4c31",
+          "repo": "demo/payments",
+          "cwd": "/home/dev/code/payments/.claude/worktrees/idempotency",
+          "branch": "claude/idempotency",
+          "title": "Make charge retries idempotent",
+          "last_active": 1794287699
+        },
+        "options": [
+          { "kind": "hand_back", "label": "Hand back to Claude", "recommended": true, "request": "You left 4 uncommitted files and 2 unpushed commits on claude/idempotency. Finish the work, commit it with a clear message, and push the branch. Do not force-push." },
+          { "kind": "open", "label": "Open it and look first", "recommended": false }
+        ]
+      },
+      "files": 4,
+      "commits": 2,
+      "age_secs": 7200,
+      "has_remote": true,
+      "short": "4 files  2 commits"
+    },
+    {
+      "group": "left_behind",
+      "report": {
+        "target": "web-app/old-spike",
+        "repo": "web-app",
+        "worktree": "old-spike",
+        "path": "/home/dev/code/web-app/.claude/worktrees/old-spike",
+        "branch": "claude/old-spike",
+        "maker": "claude",
+        "state": "nothing left",
+        "session": null,
+        "options": [
+          { "kind": "remove_worktree", "label": "Remove the worktree", "recommended": true }
+        ]
+      },
+      "files": 0,
+      "commits": 0,
+      "age_secs": 864000,
+      "has_remote": true,
+      "short": "nothing left, stale"
+    }
+  ],
+  "here": []
+}

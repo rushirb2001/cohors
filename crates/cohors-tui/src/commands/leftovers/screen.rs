@@ -15,6 +15,11 @@
 //!   └── a ─▶ ClearAll ─ y ─▶ Running ─▶ Done
 //! ```
 //!
+//! A hand-back is the one option that is not a run: its confirmation says
+//! where it opens, what it runs and what the agent is asked, and `enter` has
+//! the loop open a tab in the terminal the person is in (`Effect::HandBack`)
+//! and come back to the list with a line saying what happened.
+//!
 //! It is drawn in the raised frame the launch screen and the folder picker use
 //! (`frame_open`, `frame_side`, `frame_band`), at the look's width, so no line
 //! can be wider than the frame whatever the terminal.
@@ -26,11 +31,18 @@ use cohors_core::leftovers::{Group, Leftover, Leftovers};
 use cohors_core::options::{OptionKind, WorkOption};
 
 use super::exec::{self, ItemResult, Job, Status};
+use crate::commands::handback as hand;
 use crate::commands::{
     FRAME_INSET, PANEL, PLUM, bold, brand, dim, frame_band, frame_lines, frame_open, frame_side,
     look, on_panel, plural, sgr, title_bar, wrap,
 };
+use crate::launcher::Launcher;
 use crate::ui::text::{cell, cell_right, clip, clip_start, safe};
+
+/// The most rows the said line under the page may take. It is gone at the next
+/// key, so a long one (a hand-back's request, said in full because it could
+/// not be given to the runner) may take a few rows for a moment.
+const NOTICE_ROWS: usize = 6;
 
 /// What one scan found, with where it looked: the screen's data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +100,13 @@ pub enum Effect {
     Run(Vec<Job>),
     /// Look again at everything (after a run) and call [`State::reload`].
     Rescan,
+    /// Hand item `item` back to the agent that made it: open its conversation
+    /// where the person is, asking it `request` (already cleaned), then call
+    /// [`State::handed_back`] with what happened.
+    HandBack {
+        item: usize,
+        request: String,
+    },
 }
 
 // ── The views ────────────────────────────────────────────────────────────────
@@ -154,6 +173,9 @@ pub struct ConfirmView {
     pub option: WorkOption,
     /// The commit message a save uses; the person can edit it.
     pub message: String,
+    /// What a hand-back asks the agent; the person can edit it. Empty for
+    /// every other option.
+    pub request: String,
     pub editing: bool,
     top: Cell<usize>,
 }
@@ -221,6 +243,9 @@ pub struct State {
     pub now: i64,
     /// Advances while steps run, for the working indicator.
     pub spinner: usize,
+    /// Where a hand-back opens: the terminal the person is in, found by the
+    /// loop from the environment (a made-up one in tests).
+    pub opens_in: Launcher,
 }
 
 /// Rows moved by Page Up and Page Down.
@@ -247,7 +272,15 @@ impl State {
             notice: None,
             now,
             spinner: 0,
+            opens_in: Launcher::Other,
         }
+    }
+
+    /// A hand-back was carried out: back to the list, with `said` (what was
+    /// opened or copied, and why) under it.
+    pub fn handed_back(&mut self, said: String) {
+        self.go_to_list();
+        self.notice = Some(said);
     }
 
     /// The view on top.
@@ -528,6 +561,7 @@ impl State {
                     let message = exec::default_message(l);
                     self.stack.push(View::Confirm(ConfirmView {
                         item,
+                        request: option.request.clone().unwrap_or_default(),
                         option: option.clone(),
                         message,
                         editing: false,
@@ -545,18 +579,32 @@ impl State {
     }
 
     fn key_confirm(&mut self, key: Key) -> Effect {
-        let (item, option, message, editing) = match self.view() {
-            View::Confirm(v) => (v.item, v.option.clone(), v.message.clone(), v.editing),
+        let (item, option, message, request, editing) = match self.view() {
+            View::Confirm(v) => (
+                v.item,
+                v.option.clone(),
+                v.message.clone(),
+                v.request.clone(),
+                v.editing,
+            ),
             _ => return Effect::None,
         };
+        let hand_back = option.kind == OptionKind::HandBack;
         if editing {
             if let View::Confirm(v) = self.view_mut() {
+                // The commit message, or for a hand-back the request: one
+                // line either way (a control character is not typed in).
+                let text = if hand_back {
+                    &mut v.request
+                } else {
+                    &mut v.message
+                };
                 match key {
                     Key::Enter | Key::Esc => v.editing = false,
                     Key::Backspace => {
-                        v.message.pop();
+                        text.pop();
                     }
-                    Key::Char(c) if !c.is_control() => v.message.push(c),
+                    Key::Char(c) if !c.is_control() => text.push(c),
                     _ => {}
                 }
             }
@@ -587,6 +635,31 @@ impl State {
                 }
                 Effect::None
             }
+            // A hand-back: `e` edits what the agent is asked, enter opens it.
+            Key::Char('e') if hand_back => {
+                if let View::Confirm(v) = self.view_mut() {
+                    v.editing = true;
+                }
+                Effect::None
+            }
+            Key::Enter if hand_back => {
+                let Some(l) = self.item(item) else {
+                    return Effect::None;
+                };
+                // The plan is worked out again from what is on screen, so
+                // what opens is what was shown: a request edited to nothing,
+                // or a conversation that cannot be reopened, says why here.
+                match hand::plan_for(&l.report, Some(&request)) {
+                    Ok(plan) => Effect::HandBack {
+                        item,
+                        request: plan.request,
+                    },
+                    Err(why) => {
+                        self.notice = Some(why);
+                        Effect::None
+                    }
+                }
+            }
             Key::Char('y') if runs => {
                 if exec::needs_message(&option) && message.trim().is_empty() {
                     self.notice =
@@ -615,7 +688,6 @@ impl State {
                 self.notice = Some("left alone for now: nothing was changed".to_string());
                 Effect::None
             }
-            // A hand-back only shows its command in this version.
             _ => Effect::None,
         }
     }
@@ -825,6 +897,15 @@ impl State {
             View::Diff(_) => vec![("esc", "back")],
             View::Options(_) => vec![("enter", "choose"), ("esc", "back")],
             View::Confirm(v) if v.editing => vec![("enter", "done")],
+            View::Confirm(v) if v.option.kind == OptionKind::HandBack => {
+                // Enter opens where it can, and copies where it cannot: the
+                // button says which.
+                let go = match self.opens_in.way() {
+                    crate::launcher::Way::Opens(_) => "open",
+                    crate::launcher::Way::Copies(_) => "copy it",
+                };
+                vec![("enter", go), ("e", "edit the request"), ("esc", "back")]
+            }
             View::Confirm(v) => {
                 if exec::runs_here(&v.option) {
                     if exec::needs_message(&v.option) {
@@ -852,6 +933,29 @@ impl State {
         }
     }
 
+    /// The said line under the page, as the rows it takes. Most are one short
+    /// row; a hand-back that could not give the runner its request says it in
+    /// full, which is longer, so it wraps to a few rows rather than being cut
+    /// where the person could no longer read what to say. Past `most` rows
+    /// (at most [`NOTICE_ROWS`], and always leaving the page two rows) the last
+    /// is cut with an ellipsis.
+    fn notice_lines(&self, inner: usize, height: usize) -> Vec<String> {
+        let Some(said) = self.notice.as_deref() else {
+            return Vec::new();
+        };
+        let most = NOTICE_ROWS.min(height.saturating_sub(3)).max(1);
+        // Two spaces of margin on each side.
+        let room = inner.saturating_sub(4).max(10);
+        let mut lines = wrap(&safe(said), room);
+        if lines.len() > most {
+            lines.truncate(most);
+            if let Some(last) = lines.last_mut() {
+                *last = clip(&format!("{last} \u{2026}"), room, '\u{2026}');
+            }
+        }
+        lines
+    }
+
     /// The whole screen as lines, for a terminal `term_rows` tall: the frame's
     /// body, and the band with the frame's foot under it. `lit` picks the
     /// band's bright or deep colour (it pulses while the screen waits).
@@ -863,7 +967,15 @@ impl State {
         // the band (9), within what reads well.
         let height = term_rows.saturating_sub(9).clamp(6, 24);
 
-        let page = self.page(inner, height.saturating_sub(2));
+        // The said line under the page, wrapped (see `notice_lines`). Rows
+        // beyond the first come out of the page's room, so the frame keeps one
+        // height whatever is said.
+        let notice_lines = self.notice_lines(inner, height);
+        let room = height
+            .saturating_sub(2 + notice_lines.len().saturating_sub(1))
+            .max(1);
+
+        let page = self.page(inner, room);
         let mut body = frame_open("cohors", width);
         let mut hits: Vec<Option<usize>> = vec![None, None];
 
@@ -880,11 +992,7 @@ impl State {
         hits.push(None);
 
         let scratch = Cell::new(0);
-        let shown = window(
-            &page.rows,
-            height.saturating_sub(2),
-            page.top.unwrap_or(&scratch),
-        );
+        let shown = window(&page.rows, room, page.top.unwrap_or(&scratch));
         let mut painted = 0;
         for row in shown {
             let bg = if row.cursor { PLUM } else { PANEL };
@@ -905,27 +1013,28 @@ impl State {
             page.footer.clone()
         };
         let blank = || frame_side(&on_panel("", PANEL, inner), width);
-        while painted < height - 2 {
+        while painted < room {
             body.push(blank());
             hits.push(None);
             painted += 1;
         }
-        // A said line, then the footer of the page.
-        let notice = self
-            .notice
-            .as_deref()
-            .map(|n| {
-                amber(&format!(
-                    "  {}",
-                    clip(&safe(n), inner.saturating_sub(2), '\u{2026}')
-                ))
-            })
-            .unwrap_or_default();
-        body.push(frame_side(
-            &on_panel(&clip_visible(&notice, inner), PANEL, inner),
-            width,
-        ));
-        hits.push(None);
+        // The said lines (one blank row when nothing is said), then the footer
+        // of the page.
+        if notice_lines.is_empty() {
+            body.push(blank());
+            hits.push(None);
+        }
+        for line in &notice_lines {
+            body.push(frame_side(
+                &on_panel(
+                    &clip_visible(&amber(&format!("  {line}")), inner),
+                    PANEL,
+                    inner,
+                ),
+                width,
+            ));
+            hits.push(None);
+        }
         body.push(frame_side(
             &on_panel(&clip_visible(&footer, inner), PANEL, inner),
             width,
@@ -1574,6 +1683,9 @@ impl State {
             return self.empty_page("Confirm", inner);
         };
         let option = &v.option;
+        if option.kind == OptionKind::HandBack {
+            return self.page_hand_back(v, l, inner);
+        }
         // What matters most is in the first rows, so it is on screen before
         // anything is scrolled: the option, the steps, what they can change,
         // the message. The command, which is the same thing in a form to copy,
@@ -1653,9 +1765,7 @@ impl State {
         }
         if !exec::runs_here(option) {
             let note = match option.kind {
-                OptionKind::HandBack => {
-                    "Starting it from here comes in a later version. Run this in a terminal:"
-                }
+                OptionKind::HandBack => "This is not run from here:",
                 OptionKind::Open => "Nothing changes: y opens what this has, to look at first.",
                 OptionKind::Wait => "Nothing changes: y leaves it alone for now.",
                 _ => "This is not run from here:",
@@ -1668,6 +1778,116 @@ impl State {
         // The command, whole: wrapped between words, never cut.
         rows.push(Row::text(faint("  Command")));
         for line in wrap(&safe(&option.command), inner.saturating_sub(4)) {
+            rows.push(Row::text(format!("    {}", pink(&line))));
+        }
+        Page {
+            name: "Confirm",
+            right: l.report.target.clone(),
+            rows,
+            footer: String::new(),
+            top: Some(&v.top),
+        }
+    }
+
+    /// The confirmation of a hand-back. It runs nothing in this process: it
+    /// says where it opens, what it runs and what the agent is asked (which
+    /// the person can edit), and the exact command that goes with it.
+    fn page_hand_back<'a>(&'a self, v: &'a ConfirmView, l: &Leftover, inner: usize) -> Page<'a> {
+        let option = &v.option;
+        let who = match maker_of_row(l).as_str() {
+            "" => String::new(),
+            maker => format!("{maker} \u{b7} "),
+        };
+        let mut rows = vec![
+            Row::text(format!(
+                "  {}{}",
+                strong(&safe(&option.label)),
+                if option.recommended {
+                    format!("  {}", pink("recommended"))
+                } else {
+                    String::new()
+                }
+            )),
+            Row::text(faint(&format!(
+                "  {who}{} \u{b7} {}",
+                safe(&l.report.target),
+                safe(&l.report.state)
+            ))),
+            Row::blank(),
+        ];
+        // `Opens in`, `Runs` and `Asks it to`, their text in one column.
+        const LABEL: usize = 12;
+        let room = inner.saturating_sub(2 + LABEL);
+        let labelled =
+            |rows: &mut Vec<Row>, label: &str, lines: Vec<String>, style: fn(&str) -> String| {
+                for (i, line) in lines.iter().enumerate() {
+                    let lead = if i == 0 {
+                        faint(&cell(label, LABEL, '\u{2026}'))
+                    } else {
+                        " ".repeat(LABEL)
+                    };
+                    rows.push(Row::text(format!("  {lead}{}", style(line))));
+                }
+            };
+        let plain = |s: &str| s.to_string();
+
+        let plan = hand::plan_for(&l.report, Some(&v.request));
+        let said = plan.as_ref().ok().map(|p| hand::summary(p, self.opens_in));
+        // Where it opens does not depend on the request being any good.
+        let opens_in = said
+            .as_ref()
+            .map(|s| s.opens_in.clone())
+            .unwrap_or_else(|| self.opens_in.way().say());
+        labelled(&mut rows, "Opens in", wrap(&safe(&opens_in), room), plain);
+        if let Some(said) = &said {
+            labelled(&mut rows, "Runs", wrap(&safe(&said.runs), room), pink);
+            for line in wrap(&format!("in {}", safe(&said.folder)), room) {
+                rows.push(Row::text(format!(
+                    "  {}{}",
+                    " ".repeat(LABEL),
+                    faint(&line)
+                )));
+            }
+        }
+        // What it is asked, as typed so far: wrapped, with the cursor at its
+        // end while it is being edited.
+        let cursor = if v.editing { "\u{258f}" } else { "" };
+        let asked = format!("{}{cursor}", safe(&v.request));
+        let mut lines = wrap(&asked, room);
+        if lines.is_empty() {
+            lines.push(cursor.to_string());
+        }
+        labelled(&mut rows, "Asks it to", lines, strong);
+
+        // What to know before saying yes: why it cannot be done, or what the
+        // runner cannot do from here.
+        match (&plan, &said) {
+            (Err(why), _) => {
+                rows.push(Row::blank());
+                for line in wrap(&format!("Not yet: {}.", safe(why)), inner.saturating_sub(4)) {
+                    rows.push(Row::text(amber(&format!("  {line}"))));
+                }
+            }
+            (Ok(_), Some(said)) => {
+                if let Some(caveat) = &said.caveat {
+                    rows.push(Row::blank());
+                    for line in wrap(&safe(caveat), inner.saturating_sub(4)) {
+                        rows.push(Row::text(faint(&format!("  {line}"))));
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // The command, whole: wrapped between words, never cut. With a plan it
+        // is the runner's own command, in its folder, the request in place.
+        rows.push(Row::blank());
+        rows.push(Row::text(faint("  Command")));
+        let command = said
+            .as_ref()
+            .map(|s| s.command.clone())
+            .unwrap_or_else(|| option.command.clone());
+        for line in wrap(&safe(&command), inner.saturating_sub(4)) {
             rows.push(Row::text(format!("    {}", pink(&line))));
         }
         Page {

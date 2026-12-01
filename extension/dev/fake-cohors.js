@@ -84,6 +84,22 @@ switch (command) {
     });
     break;
   }
+  case "leftovers": {
+    // What agents left behind (the rows a hand-back can go to).
+    if (!rest.includes("--json")) unknown("leftovers");
+    print(fixture("leftovers"));
+    break;
+  }
+  case "handback": {
+    // `cohors handback --json -- <target>`: the plan for the one fixture
+    // checkout. Any other target gets the one-line reason the real one gives.
+    if (!rest.includes("--json")) unknown("handback");
+    const key = rest.filter((a) => a !== "--json" && a !== "--").pop();
+    const plan = fixture("handback");
+    if (key !== plan.target) fail(`no agent conversation for ${key} is on this machine, so there is nobody to hand it back to`);
+    print(plan);
+    break;
+  }
   case "watch": {
     // Like the real one: the fleet once, then a line per change, until its
     // input closes. Here the "change" is a second line a moment later, and

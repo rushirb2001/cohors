@@ -12,6 +12,7 @@ mod command;
 mod commands;
 mod glyphs;
 mod ground;
+mod launcher;
 mod logging;
 mod mouse;
 mod scan;
@@ -125,6 +126,7 @@ fn main() -> anyhow::Result<()> {
                 | Command::Stash { .. }
                 | Command::RemoveWorktree { .. }
                 | Command::Options { .. }
+                | Command::Handback { .. }
                 | Command::Leftovers { .. }
                 | Command::Run { .. }
                 | Command::Launchpad { .. }
@@ -232,6 +234,7 @@ fn main() -> anyhow::Result<()> {
             a.yes,
         ),
         Some(Command::Options { target, json }) => commands::options::run(&cli, target, *json),
+        Some(Command::Handback { target, json }) => commands::handback::run(&cli, target, *json),
         Some(Command::Leftovers { json }) => commands::leftovers::run(&cli, *json),
         Some(Command::Run {
             action,

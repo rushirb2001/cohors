@@ -515,26 +515,184 @@ fn a_save_without_a_message_does_not_run() {
     assert!(matches!(s.view(), View::Confirm(_)));
 }
 
-#[test]
-fn a_hand_back_only_shows_its_command_in_this_version() {
+/// The sample's first row is the Claude worktree with a conversation on disk:
+/// its options start with the hand-back. Opens that option's confirmation in
+/// the terminal `launcher` stands for.
+fn hand_back_confirm(launcher: Launcher) -> State {
     let mut s = state(sample_loaded());
+    s.opens_in = launcher;
     press(&mut s, &[c('c'), Key::Enter]);
     let View::Confirm(v) = s.view() else {
         panic!("a confirmation is open");
     };
     assert_eq!(v.option.kind, OptionKind::HandBack);
-    assert!(v.option.command.contains("--resume"));
-    // Only a way back: y does nothing, runs nothing, copies nothing.
-    assert_eq!(s.keys(), [("esc", "back")]);
-    assert_eq!(s.key(c('y')), Effect::None);
-    assert_eq!(s.key(Key::Enter), Effect::None);
-    assert!(matches!(s.view(), View::Confirm(_)));
+    s
+}
+
+const THE_REQUEST: &str = "You left 4 uncommitted files and 2 unpushed commits on worktree-cart-drawer. Finish the work, commit it with a clear message, and push the branch. Do not force-push.";
+
+#[test]
+fn a_hand_back_says_where_it_opens_what_it_runs_and_what_it_asks() {
+    let s = hand_back_confirm(Launcher::ITerm);
+    // Enter opens it, e edits what it asks, esc goes back: nothing else.
+    assert_eq!(
+        s.keys(),
+        [
+            ("enter", "open"),
+            ("e", "edit the request"),
+            ("esc", "back")
+        ]
+    );
     let text = plain(&s, 96);
-    assert!(text.contains("later version"), "{text}");
+    for line in ["Opens in", "a new iTerm tab", "Runs", "Asks it to"] {
+        assert!(text.contains(line), "{line} is missing: {text}");
+    }
     assert!(
-        text.contains("--resume aaaa1111-2222-4333-8444-555566667777"),
+        text.contains("claude --resume aaaa1111-2222-4333-8444-555566667777"),
         "{text}"
     );
+    // The request is the engine's, in words; the title of the conversation is
+    // somebody else's text and is nowhere on the screen.
+    assert!(
+        text.contains("You left 4 uncommitted files and 2 unpushed"),
+        "{text}"
+    );
+    assert!(!text.contains("build the cart drawer"), "{text}");
+    assert!(!text.contains("later version"), "{text}");
+}
+
+#[test]
+fn enter_hands_it_back_with_the_request_that_was_shown() {
+    let mut s = hand_back_confirm(Launcher::ITerm);
+    // y is not how this one is said yes to: nothing runs from the screen.
+    assert_eq!(s.key(c('y')), Effect::None);
+    assert!(matches!(s.view(), View::Confirm(_)));
+    assert_eq!(
+        s.key(Key::Enter),
+        Effect::HandBack {
+            item: 0,
+            request: THE_REQUEST.to_string()
+        }
+    );
+    // The loop carries it out and says what it did, on the list.
+    s.handed_back("opened Claude Code in a new iTerm tab".to_string());
+    assert!(matches!(s.view(), View::List));
+    assert_eq!(
+        s.notice.as_deref(),
+        Some("opened Claude Code in a new iTerm tab")
+    );
+    assert!(plain(&s, 96).contains("opened Claude Code in a new iTerm tab"));
+    // Esc backs out of it without opening anything.
+    let mut s = hand_back_confirm(Launcher::ITerm);
+    assert_eq!(s.key(Key::Esc), Effect::None);
+    assert!(matches!(s.view(), View::Options(_)));
+}
+
+#[test]
+fn e_edits_the_request_and_what_opens_is_what_was_typed() {
+    let mut s = hand_back_confirm(Launcher::WezTerm);
+    press(&mut s, &[c('e')]);
+    assert_eq!(s.keys(), [("enter", "done")]);
+    for _ in 0..400 {
+        s.key(Key::Backspace);
+    }
+    // A control character is not typed in; text is.
+    press(&mut s, &[c('\u{7}')]);
+    for ch in "Only fix the tests.".chars() {
+        s.key(c(ch));
+    }
+    let text = plain(&s, 96);
+    assert!(text.contains("Only fix the tests.\u{258f}"), "{text}");
+    // Enter ends the edit (it does not open anything yet).
+    assert_eq!(s.key(Key::Enter), Effect::None);
+    assert_eq!(s.keys()[0], ("enter", "open"));
+    // The command shown has the edited request in it.
+    assert!(
+        plain(&s, 96).contains("Only fix the tests."),
+        "{}",
+        plain(&s, 96)
+    );
+    assert_eq!(
+        s.key(Key::Enter),
+        Effect::HandBack {
+            item: 0,
+            request: "Only fix the tests.".to_string()
+        }
+    );
+}
+
+#[test]
+fn a_request_edited_to_nothing_is_not_sent() {
+    let mut s = hand_back_confirm(Launcher::ITerm);
+    press(&mut s, &[c('e')]);
+    for _ in 0..400 {
+        s.key(Key::Backspace);
+    }
+    s.key(Key::Enter);
+    assert_eq!(s.key(Key::Enter), Effect::None);
+    assert!(s.notice.as_deref().unwrap().contains("nothing to ask"));
+    assert!(matches!(s.view(), View::Confirm(_)));
+    // The screen says so beside the request, and still shows where it opens.
+    let text = plain(&s, 96);
+    assert!(
+        text.contains("Not yet: there is nothing to ask it"),
+        "{text}"
+    );
+    assert!(text.contains("a new iTerm tab"), "{text}");
+}
+
+#[test]
+fn where_nothing_can_be_opened_the_confirmation_says_it_copies() {
+    for (launcher, why) in [
+        (Launcher::Ghostty, "Ghostty has no command"),
+        (Launcher::Remote, "connected over ssh"),
+        (Launcher::VsCode, "VS Code's terminal"),
+        (Launcher::Other, "does not know how to open a tab"),
+    ] {
+        let s = hand_back_confirm(launcher);
+        assert_eq!(
+            s.keys(),
+            [
+                ("enter", "copy it"),
+                ("e", "edit the request"),
+                ("esc", "back")
+            ]
+        );
+        let text = plain(&s, 96);
+        assert!(text.contains("your clipboard ("), "{text}");
+        assert!(text.contains(why), "{launcher:?}: {text}");
+    }
+}
+
+#[test]
+fn a_runner_that_cannot_take_a_message_says_so_and_still_hands_back() {
+    let mut codex = claude_in("/home/me/code/api/.claude/worktrees/a");
+    codex.runner = "codex".to_string();
+    let mut s = state(lone(
+        wt(
+            "a",
+            "/home/me/code/api/.claude/worktrees/a",
+            Some("a"),
+            3,
+            0,
+            Some(3 * HOUR),
+            3 * HOUR,
+        ),
+        &[codex],
+    ));
+    s.opens_in = Launcher::Kitty;
+    press(&mut s, &[c('c'), Key::Enter]);
+    let text = plain(&s, 96);
+    assert!(
+        text.contains("codex resume aaaa1111-2222-4333-8444-555566667777"),
+        "{text}"
+    );
+    assert!(
+        text.contains("cohors has not verified how to start Codex"),
+        "{text}"
+    );
+    // It is still handed back: the request goes by the clipboard.
+    assert!(matches!(s.key(Key::Enter), Effect::HandBack { .. }));
 }
 
 #[test]
@@ -764,6 +922,14 @@ fn every_view() -> Vec<(&'static str, State)> {
     let mut s = state(sample_loaded());
     press(&mut s, &[c('c'), c('2'), Key::Enter, c('m')]);
     views.push(("confirm, editing", s));
+    let mut s = hand_back_confirm(Launcher::ITerm);
+    views.push(("confirm, hand back", s.clone()));
+    press(&mut s, &[c('e')]);
+    views.push(("confirm, hand back, editing", s));
+    views.push((
+        "confirm, hand back, copying",
+        hand_back_confirm(Launcher::Ghostty),
+    ));
     let mut s = state(sample_loaded());
     s.key(c('a'));
     views.push(("clear all", s));
@@ -1056,10 +1222,85 @@ fn snapshot_the_confirmation() {
     press(&mut s, &[c('c'), Key::Enter]);
     insta::assert_snapshot!("confirm_remove_96", plain(&s, 96));
 
-    // A hand back shows its command and nothing else.
-    let mut s = state(sample_loaded());
-    press(&mut s, &[c('c'), Key::Enter]);
+    // A hand back: where it opens, what it runs, what the agent is asked.
+    let mut s = hand_back_confirm(Launcher::ITerm);
     insta::assert_snapshot!("confirm_hand_back_96", plain(&s, 96));
+    insta::assert_snapshot!("confirm_hand_back_80", plain(&s, 80));
+    // Editing the request.
+    press(&mut s, &[c('e'), c('!')]);
+    insta::assert_snapshot!("confirm_hand_back_editing_96", plain(&s, 96));
+    // Where nothing can be opened, it copies and says so.
+    let s = hand_back_confirm(Launcher::Ghostty);
+    insta::assert_snapshot!("confirm_hand_back_copy_96", plain(&s, 96));
+}
+
+/// Codex has no first-message argument cohors has checked, so the plan cannot
+/// carry the request. On a terminal cohors cannot open a tab in, the clipboard
+/// holds the command, so the screen must not promise the request is on it.
+#[test]
+fn snapshot_the_confirmation_for_a_runner_that_takes_no_message_where_nothing_opens() {
+    let mut s = state(sample_loaded());
+    s.opens_in = Launcher::Ghostty;
+    s.loaded.leftovers.behind[0]
+        .report
+        .session
+        .as_mut()
+        .expect("the first row has a conversation")
+        .runner = "codex".to_string();
+    press(&mut s, &[c('c'), Key::Enter]);
+    let View::Confirm(v) = s.view() else {
+        panic!("a confirmation is open");
+    };
+    assert_eq!(v.option.kind, OptionKind::HandBack);
+    let text = plain(&s, 96);
+    assert!(text.contains("codex resume"), "{text}");
+    assert!(text.contains("copies the command only"), "{text}");
+    assert!(
+        !text.contains("puts the request on your clipboard"),
+        "{text}"
+    );
+    insta::assert_snapshot!("confirm_hand_back_codex_copy_96", text);
+}
+
+/// A hand-back that could not give the runner its request says it in full on
+/// the list. The line wraps rather than being cut at the frame's width, and
+/// the frame does not grow to make room.
+#[test]
+fn a_long_said_line_wraps_under_the_list_and_the_frame_keeps_its_height() {
+    let mut s = state(sample_loaded());
+    let plain_rows = plain(&s, 96).lines().count();
+
+    s.handed_back(format!(
+        "copied the command to the clipboard with pbcopy; Ghostty has no command that opens a tab running one, so paste it in a new tab; once it is open, ask it: {THE_REQUEST}"
+    ));
+    let text = plain(&s, 96);
+    assert_eq!(text.lines().count(), plain_rows, "{text}");
+    // The request is readable to its last word, which a one-row notice would
+    // have cut off: laid end to end (frame and margins dropped) the rows say
+    // all of it.
+    let flat = text
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c == '\u{2502}' || c.is_whitespace()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(flat.contains(THE_REQUEST), "{text}");
+    assert!(!text.contains('\u{2026}'), "{text}");
+    insta::assert_snapshot!("list_a_long_said_line_96", text);
+
+    // Past the row limit the last row is cut with an ellipsis, and the frame
+    // is still one height.
+    s.handed_back("word ".repeat(400));
+    let text = plain(&s, 96);
+    assert_eq!(text.lines().count(), plain_rows, "{text}");
+    assert!(text.contains('\u{2026}'), "{text}");
+
+    // A short one is still one row, and a short terminal keeps the page.
+    s.handed_back("opened Claude Code in a new iTerm tab".to_string());
+    assert_eq!(plain(&s, 96).lines().count(), plain_rows);
+    let small = look::with(look_at(96), || s.render(15, true).text());
+    s.handed_back("word ".repeat(400));
+    let cramped = look::with(look_at(96), || s.render(15, true).text());
+    assert_eq!(cramped.lines().count(), small.lines().count());
 }
 
 #[test]

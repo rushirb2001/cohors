@@ -1,0 +1,14 @@
+{
+  "target": "payments/idempotency",
+  "runner": "claude-code",
+  "label": "Claude Code",
+  "session": "6f1c2b7e-3a54-4d1e-9c0f-2b8a7d5e4c31",
+  "cwd": "/home/dev/code/payments/.claude/worktrees/idempotency",
+  "runs": "claude --resume 6f1c2b7e-3a54-4d1e-9c0f-2b8a7d5e4c31",
+  "request": "You left 4 uncommitted files and 2 unpushed commits on claude/idempotency. Finish the work, commit it with a clear message, and push the branch. Do not force-push.",
+  "asks": true,
+  "request_file": "/tmp/cohors/handback.md",
+  "command": "claude --resume '6f1c2b7e-3a54-4d1e-9c0f-2b8a7d5e4c31' \"$(cat '/tmp/cohors/handback.md')\"",
+  "copy": "cd /home/dev/code/payments/.claude/worktrees/idempotency && claude --resume 6f1c2b7e-3a54-4d1e-9c0f-2b8a7d5e4c31 'You left 4 uncommitted files and 2 unpushed commits on claude/idempotency. Finish the work, commit it with a clear message, and push the branch. Do not force-push.'",
+  "opens_in": "your clipboard (this is VS Code's terminal: the cohors extension opens one for you, or paste it here)"
+}

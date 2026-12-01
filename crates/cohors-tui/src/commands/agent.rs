@@ -56,7 +56,8 @@ pub fn run(cli: &Cli, args: &AgentArgs) -> Result<()> {
             runner,
             prompt_file,
             session,
-        } => exec(runner, prompt_file, session.as_deref()),
+            resume,
+        } => exec(runner, prompt_file, session.as_deref(), *resume),
     }
 }
 
@@ -64,13 +65,18 @@ pub fn run(cli: &Cli, args: &AgentArgs) -> Result<()> {
 /// the current directory. The prompt text goes from the file straight into the
 /// runner's argument list: no shell handles it, so nothing in it can be read
 /// as a second argument or a flag.
-fn exec(runner_id: &str, prompt_file: &str, session: Option<&str>) -> Result<()> {
+///
+/// With `resume`, `session` is reopened rather than started and the file's
+/// text is its first message (a hand-back, on a shell that cannot read a file
+/// into an argument safely).
+fn exec(runner_id: &str, prompt_file: &str, session: Option<&str>, resume: bool) -> Result<()> {
     use cohors_core::agents::{Launch, is_session_id, runner};
     let home = lp::launchpad_home().context("no home directory for the launchpad")?;
     let body = lp::read_prompt_file(&home, Path::new(prompt_file))?;
     let found = runner(runner_id).with_context(|| format!("unknown runner `{runner_id}`"))?;
     let launch = match session {
         Some(id) if !is_session_id(id) => bail!("that does not look like a session id"),
+        Some(session) if resume => Launch::ResumeAsking { session },
         Some(session) => Launch::Linked { session },
         None => Launch::Start,
     };

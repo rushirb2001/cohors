@@ -24,34 +24,7 @@ const INDENT: usize = 5;
 pub fn run(cli: &Cli, target: &str, json: bool) -> Result<()> {
     let human = wants_report(json);
     let color = wants_color(human);
-    let scanner = crate::scan::from_cli(cli)?;
-    let snapshots = scanner.scan();
-    let home = cohors_config::paths::home_dir().ok();
-    let found = cohors_fleet::options_report(
-        &snapshots,
-        target,
-        home.as_deref().map(|h| h.as_std_path()),
-        now_secs(),
-    );
-    let report = match found {
-        Ok(report) => report,
-        Err(TargetError::NoWorktree { .. } | TargetError::Ambiguous(_) | TargetError::NoRepo)
-            if matches!(
-                cohors_core::find_target(&snapshots, target),
-                Err(TargetError::NoRepo | TargetError::Ambiguous(_))
-            ) =>
-        {
-            // The usual explanation: close names, or the repos that fit.
-            reads::resolve_or_explain(&snapshots, target, &scanner.roots())?;
-            eprintln!("cohors: no repository matches `{}`", safe(target));
-            return Err(ExitCode(1).into());
-        }
-        Err(err) => {
-            // A worktree the repository does not have: say which it has.
-            eprintln!("cohors: {}", safe(&err.to_string()));
-            return Err(ExitCode(2).into());
-        }
-    };
+    let report = load(cli, target)?;
     if !human {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
@@ -61,6 +34,41 @@ pub fn run(cli: &Cli, target: &str, json: bool) -> Result<()> {
     let width = (!report_on_a_pipe()).then(|| super::look::get().width.max(40));
     print!("{}", render(&report, width, color));
     Ok(())
+}
+
+/// The options record for the checkout `target` names, or the explanation a
+/// person needs when it names nothing (close names, or the worktrees the
+/// repository has). A miss exits with the status that explanation carries, so
+/// `cohors options` and `cohors handback` fail the same way.
+pub(super) fn load(cli: &Cli, target: &str) -> Result<OptionsReport> {
+    let scanner = crate::scan::from_cli(cli)?;
+    let snapshots = scanner.scan();
+    let home = cohors_config::paths::home_dir().ok();
+    let found = cohors_fleet::options_report(
+        &snapshots,
+        target,
+        home.as_deref().map(|h| h.as_std_path()),
+        now_secs(),
+    );
+    match found {
+        Ok(report) => Ok(report),
+        Err(TargetError::NoWorktree { .. } | TargetError::Ambiguous(_) | TargetError::NoRepo)
+            if matches!(
+                cohors_core::find_target(&snapshots, target),
+                Err(TargetError::NoRepo | TargetError::Ambiguous(_))
+            ) =>
+        {
+            // The usual explanation: close names, or the repos that fit.
+            reads::resolve_or_explain(&snapshots, target, &scanner.roots())?;
+            eprintln!("cohors: no repository matches `{}`", safe(target));
+            Err(ExitCode(1).into())
+        }
+        Err(err) => {
+            // A worktree the repository does not have: say which it has.
+            eprintln!("cohors: {}", safe(&err.to_string()));
+            Err(ExitCode(2).into())
+        }
+    }
 }
 
 /// `text` as lines of an option's text column, broken between words to fit

@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lookup::{Resolved, resolve_repo};
 use crate::model::{Branch, LinkedRow, LinkedWorktree, RepoOperation, RepoSnapshot};
-use crate::suggest::{AgentSession, SESSION_HORIZON_SECS, command_line, resume_args};
+use crate::suggest::{AgentSession, SESSION_HORIZON_SECS, command_line};
 
 /// A worktree whose files changed this recently may have an agent writing in
 /// it, so nothing that writes is offered for it. The write layer
@@ -128,6 +128,12 @@ pub struct WorkOption {
     pub touches_remote: bool,
     /// Deletes a folder from the disk.
     pub removes_files: bool,
+    /// For a hand-back: what the agent is asked, in words (built from counts
+    /// and the branch name only, see [`crate::handback`]). Every surface that
+    /// reopens the conversation says this, and the calling agent acts on it
+    /// when it is the one that made the work. `None` for every other option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 /// Who made a worktree.
@@ -539,16 +545,21 @@ fn place(target: &Target<'_>) -> String {
     }
 }
 
-/// The branch's name, or `its branch` when there is none to name.
-fn branch_of(target: &Target<'_>) -> String {
+/// The branch's name when the checkout is on one.
+fn branch_name<'t>(target: &'t Target<'_>) -> Option<&'t str> {
     let branch = match target.worktree() {
         Some(wt) => &wt.branch,
         None => &target.repo.branch,
     };
     match branch {
-        Branch::Named(name) => name.clone(),
-        _ => "its branch".to_string(),
+        Branch::Named(name) => Some(name.as_str()),
+        _ => None,
     }
+}
+
+/// The branch's name, or `its branch` when there is none to name.
+fn branch_of(target: &Target<'_>) -> String {
+    branch_name(target).unwrap_or("its branch").to_string()
 }
 
 /// A command from its words, and the same as one `cohors` command's
@@ -602,6 +613,7 @@ struct Draft {
     writes: bool,
     touches_remote: bool,
     removes_files: bool,
+    request: Option<String>,
 }
 
 impl Draft {
@@ -615,6 +627,7 @@ impl Draft {
             writes: false,
             touches_remote: false,
             removes_files: false,
+            request: None,
         }
     }
 
@@ -650,6 +663,7 @@ impl Draft {
             writes: self.writes,
             touches_remote: self.touches_remote,
             removes_files: self.removes_files,
+            request: self.request,
         }
     }
 }
@@ -670,20 +684,24 @@ impl Ctx<'_> {
     /// Hand the work back to the agent that made it.
     fn hand_back(&self) -> Option<Draft> {
         let session = self.session?;
-        // A worktree's conversation is reopened in the worktree's own folder
-        // (a runner finds a session by the folder it ran in); a main checkout
-        // by its repository's name.
-        // (`cohors agent --resume ID -r WHERE`)
-        let args = match self.target.worktree() {
-            Some(wt) => resume_args(session, wt.path.as_str()),
-            None => resume_args(session, &self.target.repo.name),
-        };
         let who = match self.maker {
             Maker::Git => "your agent",
             maker => maker.label(),
         };
-        Some(
-            Draft::new(
+        // What it is asked is worked out here, once, from what this engine
+        // counted: the surfaces only show it.
+        let request = crate::handback::request(&crate::handback::Situation {
+            files: self.facts.files,
+            unpushed: self.facts.unsent,
+            branch: branch_name(self.target),
+            repo: &self.target.repo.name,
+            has_remote: self.facts.has_remote,
+            conflicted: self.facts.conflicted,
+            operation: self.facts.operation,
+            diverged: self.facts.diverged,
+        });
+        let addr = self.addr();
+        let mut draft = Draft::new(
                 OptionKind::HandBack,
                 format!("Hand back to {who}"),
                 format!(
@@ -694,8 +712,15 @@ impl Ctx<'_> {
                 "resume",
                 format!("reopen the {} conversation in {}", session.runner, self.facts.path),
             )
-            .command(Cmd { chain: vec![args] }),
-        )
+            // The command is `cohors handback`, not `cohors agent --resume`: the
+            // plain resume reopens the conversation with NO request, a weaker
+            // flow than this option's. `handback` shows the request, asks y/N
+            // at a terminal and prints the command when piped, and it resolves
+            // the conversation and the folder itself, so every surface that
+            // shows an option's `command` says the same thing as the screen.
+            .command(Cmd::one(&["handback", addr]));
+        draft.request = Some(request);
+        Some(draft)
     }
 
     fn open(&self, why: impl Into<String>) -> Draft {
@@ -795,6 +820,7 @@ impl Ctx<'_> {
             writes: first.writes || second.writes,
             touches_remote: first.touches_remote || second.touches_remote,
             removes_files: first.removes_files || second.removes_files,
+            request: None,
         }
     }
 }
@@ -1244,12 +1270,10 @@ mod tests {
             ]
         );
         assert_eq!(o[0].label, "Hand back to Claude");
-        // The conversation is reopened in the worktree's own folder.
-        assert_eq!(
-            o[0].command,
-            "cohors agent --resume sess-1 -r /code/api/.claude/worktrees/agent-a"
-        );
-        assert_eq!(o[0].args[0], "agent");
+        // The command is the hand-back flow (which shows the request), not a
+        // plain resume with no request.
+        assert_eq!(o[0].command, "cohors handback api/agent-a");
+        assert_eq!(o[0].args, ["handback", "api/agent-a"]);
         assert!(!o[0].writes && !o[0].touches_remote && !o[0].removes_files);
     }
 
@@ -1582,7 +1606,7 @@ mod tests {
                 OptionKind::Open
             ]
         );
-        assert_eq!(o[0].command, "cohors agent --resume sess-1 -r api");
+        assert_eq!(o[0].command, "cohors handback api");
         assert_eq!(
             o[1].command,
             "cohors commit -m '<message>' api && cohors push api"
@@ -1730,6 +1754,62 @@ mod tests {
         s.runner = "someone-else".to_string();
         let o = for_wt(true, w, Some(&s));
         assert_eq!(o[0].label, "Hand back to your agent");
+    }
+
+    #[test]
+    fn the_hand_back_carries_the_request_the_agent_is_asked() {
+        let s = claude_session();
+        let o = for_wt(true, wt(4, 2, Some(2 * HOUR), DAY), Some(&s));
+        assert_eq!(o[0].kind, OptionKind::HandBack);
+        assert_eq!(
+            o[0].request.as_deref(),
+            Some(
+                "You left 4 uncommitted files and 2 unpushed commits on worktree-agent-a. \
+                 Finish the work, commit it with a clear message, and push the branch. \
+                 Do not force-push."
+            )
+        );
+        // Counts and the branch only: the session's title (somebody's words)
+        // is never part of what the agent is told.
+        assert!(!o[0].request.as_deref().unwrap().contains(&s.title));
+        // No other option has a request, and it survives a trip through JSON
+        // (and is left out of every option that has none).
+        for other in &o[1..] {
+            assert_eq!(other.request, None, "{:?}", other.kind);
+        }
+        let json = serde_json::to_value(&o).unwrap();
+        assert!(json[0]["request"].is_string());
+        assert!(json[1].get("request").is_none());
+        let back: Vec<WorkOption> = serde_json::from_value(json).unwrap();
+        assert_eq!(back, o);
+    }
+
+    #[test]
+    fn the_request_follows_the_state_of_the_work() {
+        let s = claude_session();
+        // Only commits left: no file is mentioned.
+        let o = for_wt(true, wt(0, 3, Some(2 * HOUR), DAY), Some(&s));
+        let hand = o.iter().find(|o| o.kind == OptionKind::HandBack).unwrap();
+        let text = hand.request.as_deref().unwrap();
+        assert!(
+            text.starts_with("You left 3 unpushed commits on worktree-agent-a."),
+            "{text}"
+        );
+        assert!(!text.contains("uncommitted"), "{text}");
+        // No remote: asked to commit, not to push.
+        let o = for_wt(false, wt(2, 0, Some(2 * HOUR), DAY), Some(&s));
+        let hand = o.iter().find(|o| o.kind == OptionKind::HandBack).unwrap();
+        let text = hand.request.as_deref().unwrap();
+        assert!(
+            text.contains("nothing to push") && !text.contains("push the branch"),
+            "{text}"
+        );
+        // A conflict: said first.
+        let mut conflicted = wt(2, 0, Some(2 * HOUR), DAY);
+        conflicted.status.conflicted = 1;
+        let o = for_wt(true, conflicted, Some(&s));
+        let hand = o.iter().find(|o| o.kind == OptionKind::HandBack).unwrap();
+        assert!(hand.request.as_deref().unwrap().contains("merge conflicts"));
     }
 
     // ── finding a target and its session ────────────────────────────────────

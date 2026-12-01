@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: text
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Confirm                                                            web-app/cart-drawer   │
+│   Hand back to Claude  recommended                                                           │
+│   Claude · web-app/cart-drawer · 4 uncommitted files, 2 commits not pushed                   │
+│                                                                                              │
+│   Opens in    your clipboard (Ghostty has no command that opens a tab running one, so paste  │
+│               it in a new tab)                                                               │
+│   Runs        codex resume aaaa1111-2222-4333-8444-555566667777                              │
+│               in /home/me/code/web-app/.claude/worktrees/cart-drawer                         │
+│   Asks it to  You left 4 uncommitted files and 2 unpushed commits on worktree-cart-drawer.   │
+│               Finish the work, commit it with a clear message, and push the branch. Do not   │
+│               force-push.                                                                    │
+│                                                                                              │
+│   cohors has not verified how to start Codex with a first message and cannot open a tab      │
+│   here, so it copies the command only, then says the request again.                          │
+│                                                                                              │
+│   ↓ 4 more below                                                                             │
+│                                                                                              │
+│                                 ╭──────────────────╮ ╭─────────────────────╮ ╭───────────╮   │
+│                                 │ ⏎ enter  copy it │ │ e  edit the request │ │ esc  back │   │
+│                                 ╰──────────────────╯ ╰─────────────────────╯ ╰───────────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

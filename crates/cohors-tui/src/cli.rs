@@ -612,6 +612,29 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Hand work back to the agent that made it, opened where you are.
+    ///
+    /// For a repo or one of its worktrees whose agent conversation is still on
+    /// this machine: shows where it opens (a new tab in the terminal you are
+    /// in), the command it runs and what the agent is asked, then asks `[y/N]`
+    /// and reopens the conversation with that request as its first message. The
+    /// request is built from counts and the branch name only, never from the
+    /// session's title or a commit message. Where cohors cannot open a tab (an
+    /// ssh session, Ghostty, VS Code's terminal) it copies the command and says
+    /// so. Piped it prints the command; with `--json` it prints the whole plan.
+    #[command(
+        after_help = "Examples:\n  cohors handback api/agent-a       reopen the agent that made the worktree\n  cohors handback api/agent-a --json   the plan, for an editor or a script"
+    )]
+    #[command(display_order = 5)]
+    Handback {
+        /// The checkout: a repo, or `repo/worktree` (the worktree by name,
+        /// folder name or branch).
+        #[arg(value_name = "REPO[/WORKTREE]")]
+        target: String,
+        /// Print the plan as JSON instead of asking.
+        #[arg(long)]
+        json: bool,
+    },
     /// What coding agents left behind, and what to do about each place.
     ///
     /// Lists every worktree an agent left work in (or nothing in, and so ready
@@ -821,6 +844,10 @@ pub enum AgentCmd {
         /// Start the conversation under this session id.
         #[arg(long)]
         session: Option<String>,
+        /// Reopen `--session` instead of starting it, with the file's text
+        /// as the first message (a hand-back).
+        #[arg(long, requires = "session")]
+        resume: bool,
     },
 }
 

@@ -3,6 +3,8 @@
 // The runner table (Claude Code, Codex, Gemini CLI, agy), the prompt texts and
 // the exact command line for each runner belong to the cohors binary. The
 // extension only asks for them and types the returned command into a terminal.
+// A hand-back (`cohors handback`, `cohors leftovers`) is read the same way: cohors
+// says what to type and where, the extension opens the terminal.
 // If the contract changes, this file is the one to adjust:
 //
 //   cohors agent runners --json
@@ -111,7 +113,75 @@ function create(cli) {
     };
   }
 
-  return { runners, prompts, command, commandArgs };
+  // The argument array for `cohors handback`. The checkout (`repo` or
+  // `repo/worktree`, as cohors prints it) goes after `--`, so whatever it holds
+  // can never be read as a flag.
+  function handBackArgs(target) {
+    const t = String(target || "").trim();
+    if (!t) throw new CohorsError("failed", "Hand back needs a checkout to hand back.");
+    return ["handback", "--json", "--", t];
+  }
+
+  /**
+   * Ask cohors how to hand a checkout's work back to the agent that made it
+   * (`cohors handback <target> --json`). It starts nothing: it names the folder
+   * and the line to type, and the extension opens a terminal there once the
+   * user has said yes. Returns
+   *   {target, runner, label, session, cwd, runs, request, asks, request_file,
+   *    command, copy}
+   * `request` is what the agent is asked, built by cohors from counts and the
+   * branch name (never a title or a commit message). `command` is typed into a
+   * terminal opened IN `cwd` and holds no word of the request: the runner reads
+   * it from a file cohors wrote. When `asks` is false the runner cannot be given
+   * a first message from the command line, so the user pastes `request` in.
+   * On failure: `Error`/`cohors:` text on stderr, which says why nothing can be
+   * handed back.
+   */
+  async function handBack(target) {
+    const r = await cli.json(handBackArgs(target), { timeout: 30000 });
+    const ok = isObj(r) && str(r.command) && str(r.cwd) && str(r.request) && SESSION_RE.test(str(r.session)) && typeof r.asks === "boolean";
+    if (!ok) throw new CohorsError("parse", "cohors handback printed an unexpected shape.");
+    // A plan that says it asks the request reads it from a file cohors wrote.
+    // Without that file the typed line would reopen the agent with an empty
+    // first message while the user was told it would be asked, so refuse it.
+    if (r.asks && !str(r.request_file)) {
+      throw new CohorsError("failed", "cohors could not save the request for the new terminal, so nothing was opened.");
+    }
+    return {
+      target: str(r.target) || String(target),
+      runner: str(r.runner),
+      label: str(r.label) || "your agent",
+      session: r.session,
+      cwd: r.cwd,
+      runs: str(r.runs) || str(r.command),
+      request: r.request,
+      asks: r.asks,
+      command: r.command,
+      copy: str(r.copy) || r.command,
+    };
+  }
+
+  /**
+   * The checkouts a hand-back can go to: every row of `cohors leftovers --json`
+   * whose options include "hand_back" and whose conversation cohors found.
+   * `[{target, state, short, session, runner}]`, in cohors's order (most at
+   * stake first). Rows of any other shape are dropped.
+   */
+  async function handBackTargets() {
+    const l = await cli.json(["leftovers", "--json"], { timeout: 60000 });
+    if (!isObj(l)) throw new CohorsError("parse", "cohors leftovers printed an unexpected shape.");
+    const rows = [...(Array.isArray(l.behind) ? l.behind : []), ...(Array.isArray(l.here) ? l.here : [])];
+    const out = [];
+    for (const row of rows) {
+      const rep = isObj(row) && isObj(row.report) ? row.report : null;
+      if (!rep || !str(rep.target) || !isObj(rep.session) || !SESSION_RE.test(str(rep.session.id))) continue;
+      if (!(Array.isArray(rep.options) ? rep.options : []).some((o) => isObj(o) && o.kind === "hand_back")) continue;
+      out.push({ target: rep.target, state: str(rep.state), short: str(row.short), session: rep.session.id, runner: str(rep.session.runner) });
+    }
+    return out;
+  }
+
+  return { runners, prompts, command, commandArgs, handBackArgs, handBack, handBackTargets };
 }
 
 module.exports = { create, KINDS, PROMPT_KINDS, ID_RE, SESSION_RE };

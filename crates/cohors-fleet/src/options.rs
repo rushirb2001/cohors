@@ -159,7 +159,9 @@ pub(crate) mod tests {
         assert_eq!(got.session.as_ref().map(|s| s.id.as_str()), Some(ID));
         assert_eq!(got.maker, Some(cohors_core::Maker::Claude));
         assert_eq!(got.options[0].kind, OptionKind::HandBack);
-        assert!(got.options[0].command.contains(&format!("--resume {ID}")));
+        // The option's command is the hand-back flow (which shows the request
+        // and resolves this conversation itself), not a bare `agent --resume`.
+        assert_eq!(got.options[0].command, "cohors handback web-app/empty-cart");
     }
 
     /// The same, when the worktree is a row of the fleet in its own right (a

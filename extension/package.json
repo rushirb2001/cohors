@@ -2,7 +2,7 @@
   "name": "cohors",
   "displayName": "cohors",
   "description": "Every git repository you own in the sidebar: what is unpushed, behind or at risk, and what to do next. Push, pull and start an agent on a task without leaving the editor. Uses the cohors command-line tool.",
-  "version": "0.9.13",
+  "version": "0.9.14",
   "publisher": "rushirb2001",
   "license": "MIT",
   "repository": {
@@ -79,6 +79,10 @@
       {
         "command": "cohors.planDay",
         "title": "cohors: Plan my day with an agent"
+      },
+      {
+        "command": "cohors.handBack",
+        "title": "cohors: Hand work back to the agent that made it"
       },
       {
         "command": "cohors.useWorkspaceRoots",

@@ -8,21 +8,21 @@ expression: "plain(&s, 96)"
 │   Hand back to Claude  recommended                                                           │
 │   Claude · web-app/cart-drawer · 4 uncommitted files, 2 commits not pushed                   │
 │                                                                                              │
-│   What happens, in order                                                                     │
-│   1 resume          reopen the claude-code conversation in                                   │
-│                     /home/me/code/web-app/.claude/worktrees/cart-drawer                      │
-│   Starting it from here comes in a later version. Run this in a terminal:                    │
+│   Opens in    a new iTerm tab                                                                │
+│   Runs        claude --resume aaaa1111-2222-4333-8444-555566667777                           │
+│               in /home/me/code/web-app/.claude/worktrees/cart-drawer                         │
+│   Asks it to  You left 4 uncommitted files and 2 unpushed commits on worktree-cart-drawer.   │
+│               Finish the work, commit it with a clear message, and push the branch. Do not   │
+│               force-push.                                                                    │
 │                                                                                              │
 │   Command                                                                                    │
-│     cohors agent --resume aaaa1111-2222-4333-8444-555566667777 -r                            │
-│     /home/me/code/web-app/.claude/worktrees/cart-drawer                                      │
+│     cd /home/me/code/web-app/.claude/worktrees/cart-drawer && claude --resume                │
+│     aaaa1111-2222-4333-8444-555566667777 'You left 4 uncommitted files and 2 unpushed        │
 │                                                                                              │
+│   ↓ 2 more below                                                                             │
 │                                                                                              │
-│                                                                                              │
-│                                                                                              │
-│                                                                                              │
-│                                                                              ╭───────────╮   │
-│                                                                              │ esc  back │   │
-│                                                                              ╰───────────╯   │
+│                                    ╭───────────────╮ ╭─────────────────────╮ ╭───────────╮   │
+│                                    │ ⏎ enter  open │ │ e  edit the request │ │ esc  back │   │
+│                                    ╰───────────────╯ ╰─────────────────────╯ ╰───────────╯   │
 │                                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯

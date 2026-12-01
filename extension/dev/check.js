@@ -169,12 +169,22 @@ async function wiring() {
     assert(!pane.includes("<img") && pane.includes("&lt;img"), "a suggestion title must be escaped");
     assert(!pane.includes("<b>"), "a command must be escaped");
     assert.strictEqual((pane.match(/data-act="resume"/g) || []).length, 1);
+    // A resume can also be handed back its unfinished work; nothing else can.
+    assert.strictEqual((pane.match(/data-act="handback"/g) || []).length, 1);
     assert.strictEqual((pane.match(/data-act="run"/g) || []).length, 2);
     assert.strictEqual((pane.match(/data-act="copy"/g) || []).length, 3);
     assert(pane.includes("Claude Code"), "a resume says which agent");
     assert.strictEqual(V.sideCounts(suggested).suggested, 3);
     assert(draw("suggested", demo).includes("newer cohors"), "without a stream the pane says why it is empty");
     assert(/case "suggestion":/.test(host), "the host acts on a suggestion");
+    assert(/m\.act === "handback"/.test(host), "the host acts on a hand-back");
+    // The hand-back types exactly the line cohors returned, in the folder it
+    // named, after the user said yes: the host builds no command of its own.
+    const handBack = host.slice(host.indexOf("async function handBack("), host.indexOf("async function handBackTargetFor("));
+    const asked = handBack.search(/showWarningMessage\(\s*`Hand \$\{plan\.target\} back/);
+    const opened = handBack.indexOf("terminal(plan.cwd, plan.command, ");
+    assert(asked >= 0 && opened >= 0, "a hand-back asks, then types cohors's line in cohors's folder");
+    assert(asked < opened, "it asks before it opens anything");
 
     const sent = new Set([...sideJs.matchAll(/send\(\{ type: "([A-Za-z]+)"/g)].map((m) => m[1]));
     const hostCases = new Set([...host.matchAll(/case "([A-Za-z]+)":/g)].map((m) => m[1]));
@@ -662,6 +672,43 @@ async function adapter() {
     assert(plan.command.startsWith("codex ") && plan.prompt_file.endsWith("plan-day.md"));
     const resumed = await agent.command("resume", { repo: "/tmp", session: "6f1c2b7e-3a54-4d1e-9c0f-2b8a7d5e4c31" });
     assert(resumed.command.includes("--resume") && resumed.prompt_file === null);
+  });
+
+  await check("a hand-back asks cohors for the plan, names the checkout after `--`, and reads what to type", async () => {
+    // The checkout is one argument after `--`: whatever it holds is never a flag.
+    assert.deepStrictEqual(agent.handBackArgs("payments/idempotency"), ["handback", "--json", "--", "payments/idempotency"]);
+    assert.deepStrictEqual(agent.handBackArgs("--yolo"), ["handback", "--json", "--", "--yolo"]);
+    assert.throws(() => agent.handBackArgs("   "), /needs a checkout/);
+
+    const plan = await agent.handBack("payments/idempotency");
+    assert.strictEqual(plan.target, "payments/idempotency");
+    assert.strictEqual(plan.runner, "claude-code");
+    assert.strictEqual(plan.asks, true);
+    assert(path.isAbsolute(plan.cwd) && plan.cwd.endsWith("idempotency"), "it starts in the worktree");
+    assert(plan.runs.startsWith("claude --resume ") && plan.request.startsWith("You left 4 uncommitted files"));
+    // The line typed names the conversation and reads the request from a file:
+    // none of the request's words are on it.
+    assert(plan.command.includes("$(cat ") && !plan.command.includes("You left"), plan.command);
+    // A checkout with nothing to hand back: cohors's one-line reason.
+    await assert.rejects(agent.handBack("web-app/old-spike"), (e) => e.kind === "failed" && /nobody to hand it back to/.test(e.message));
+
+    // The rows a hand-back can go to: those with the option and a conversation.
+    const targets = await agent.handBackTargets();
+    assert.deepStrictEqual(targets.map((t) => t.target), ["payments/idempotency"]);
+    assert.deepStrictEqual(Object.keys(targets[0]).sort(), ["runner", "session", "short", "state", "target"]);
+    assert.strictEqual(targets[0].session, "6f1c2b7e-3a54-4d1e-9c0f-2b8a7d5e4c31");
+  });
+
+  await check("a hand-back that asks but has no request file is refused, never typed as an empty message", async () => {
+    const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "handback.json"), "utf8"));
+    const served = (plan) => Agent.create({ json: async () => plan });
+    // cohors could not save the request: `asks` says it will ask, but the
+    // line would read an empty file name.
+    await assert.rejects(served({ ...fixture, request_file: null }).handBack("payments/idempotency"), (e) => e.kind === "failed" && /could not save the request/.test(e.message));
+    // A runner that cannot take a first message needs no file: it is reopened
+    // and the user pastes the request.
+    const reopen = await served({ ...fixture, asks: false, request_file: null, command: "codex resume 6f1c2b7e-3a54-4d1e-9c0f-2b8a7d5e4c31" }).handBack("payments/idempotency");
+    assert.strictEqual(reopen.asks, false);
   });
 
   await check("a failed agent command surfaces cohors's one-line reason", async () => {

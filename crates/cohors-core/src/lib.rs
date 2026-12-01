@@ -13,6 +13,8 @@
 //! - [`lookup`] — finding the one repo a typed name means, and close names on a miss.
 //! - [`options`] — what can be done with one checkout, and which option is best.
 //! - [`leftovers`] — the checkouts agents left work in, each with its options.
+//! - [`handback`] — the request that goes back to the agent that made some work, and
+//!   the command that reopens its conversation to ask it.
 //!
 //! ## WASM safety (non-negotiable)
 //!
@@ -29,6 +31,7 @@ pub mod attention;
 pub mod demo;
 pub mod detail;
 pub mod fuzzy;
+pub mod handback;
 pub mod hooks;
 pub mod launchpad;
 pub mod leftovers;

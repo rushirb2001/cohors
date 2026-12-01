@@ -480,6 +480,18 @@ async function actOnSuggestion(m) {
     if (!repo) return void fail(new Error("that conversation's repository is not in the fleet any more."));
     return launch("resume", { repo: repo.path, session: s.session.id, runner: s.session.runner });
   }
+  // Hand the work this conversation made back to it, with what it left to
+  // finish as the first message. cohors says where that work is.
+  if (m.act === "handback" && s.kind === "resume" && s.session) {
+    let found;
+    try { found = await handBackTargetFor(s.session.id); }
+    catch (e) { return void fail(e); }
+    if (!found) {
+      return void vscode.window.showInformationMessage(
+        "cohors: nothing to hand back. That conversation left no unfinished work in a worktree; use Resume to carry on with it.");
+    }
+    return handBack(found.target);
+  }
   if (m.act !== "run") return;
   // Anything that starts an agent goes through the gate (src/gate.js): a
   // task's title and notes are the repository's text and become the agent's
@@ -674,6 +686,72 @@ async function pickRunner() {
     return undefined;
   }
   return pick.runner.id;
+}
+
+/* ───────── hand it back ───────── */
+
+// Work an agent left unfinished goes back to the agent that made it: its own
+// conversation is reopened in a terminal at the worktree, and asked to finish.
+// cohors decides everything about it (`cohors handback <target> --json`: the
+// folder, the line to type, and what the agent is asked, built from counts and
+// the branch name only). This side shows that, asks once, and opens an
+// integrated terminal in the folder, typing the line exactly as returned. The
+// request is never on that line: the runner reads it from a file cohors wrote,
+// so nothing in it can be read by the shell. Nothing here is a repository's
+// text, so it needs no gate; the confirmation is the user's yes.
+async function handBack(target) {
+  let plan;
+  try { plan = await agent.handBack(target); }
+  catch (e) { return void fail(e); }
+
+  // What the user is told before saying yes: where, what runs, what is asked.
+  const lines = [
+    `Opens in: a new terminal in VS Code, in ${plan.cwd}`,
+    `Runs: ${plan.runs}`,
+    `Asks it to: ${plan.request}`,
+  ];
+  if (!plan.asks) {
+    lines.push("", `${plan.label} cannot be given a first message from the command line, so cohors reopens the conversation and copies the request to your clipboard: paste it in.`);
+  }
+  const GO = "Hand back";
+  const pick = await vscode.window.showWarningMessage(
+    `Hand ${plan.target} back to ${plan.label}?`, { modal: true, detail: lines.join("\n") }, GO);
+  if (pick !== GO) return;
+
+  terminal(plan.cwd, plan.command, `Hand back: ${plan.target}`);
+  if (!plan.asks) {
+    await vscode.env.clipboard.writeText(plan.request);
+    vscode.window.showInformationMessage(`cohors: ${plan.label} is open. The request is on your clipboard: paste it as the first message.`);
+  }
+  nudge(1500);   // the launch is recorded, and the work will change
+}
+
+// The checkout a conversation's work is in, by the id of the conversation:
+// the same rows `cohors leftovers` lists, so what is offered here is what the
+// terminal's screen offers. `null` when the conversation left nothing to hand
+// back.
+async function handBackTargetFor(sessionId) {
+  const targets = await agent.handBackTargets();
+  return targets.find((t) => t.session === sessionId) || null;
+}
+
+// The command palette's "cohors: Hand work back to the agent that made it". It
+// takes an optional `{ target }` (or the target as a string) so another
+// command can hand a given checkout back; without one it lists what can be.
+async function handBackCommand(arg) {
+  const given = typeof arg === "string" ? arg : arg && typeof arg === "object" ? arg.target : "";
+  if (typeof given === "string" && given.trim()) return handBack(given.trim());
+  let targets;
+  try { targets = await agent.handBackTargets(); }
+  catch (e) { return void fail(e); }
+  if (!targets.length) {
+    return void vscode.window.showInformationMessage(
+      "cohors: nothing to hand back. No unfinished work has an agent conversation on this machine.");
+  }
+  const pick = await vscode.window.showQuickPick(
+    targets.map((t) => ({ label: t.target, description: t.short, detail: t.state, target: t.target })),
+    { title: "Hand back to the agent that made it", placeHolder: "Choose the work to hand back. You see what it will ask before anything opens." });
+  if (pick) await handBack(pick.target);
 }
 
 /* ───────── webview ───────── */
@@ -1012,6 +1090,7 @@ function activate(context) {
       const runner = await pickRunner();
       if (runner) await launch("plan-day", { runner });
     }),
+    vscode.commands.registerCommand("cohors.handBack", handBackCommand),
     vscode.commands.registerCommand("cohors.useWorkspaceRoots", async () => {
       const folders = workspaceFolders();
       if (!folders.length) return void fail(new Error("open a folder first."));
