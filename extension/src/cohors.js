@@ -19,7 +19,7 @@ const BIN_NAME = WINDOWS ? "cohors.exe" : "cohors";
 
 // The registry verbs the CLI exposes as bulk actions: every verb in
 // `cohors_actions::registry()`, in its order (dev/check.js compares them).
-const VERBS = ["fetch", "pull", "push", "commit", "stash", "run"];
+const VERBS = ["fetch", "pull", "push", "commit", "stash", "remove_worktree", "run"];
 
 // A failure with a `kind` the UI can turn into the right empty state:
 //   missing      no binary found (or the configured path is wrong)
@@ -410,7 +410,9 @@ function create(getConfig, opts = {}) {
       ? { all: true }
       : { ids: ((selector && selector.ids) || []).map(String) };
     if (!sel.all && !sel.ids.length) throw new CohorsError("failed", "No repositories selected.");
-    const args = [...globalArgs(), verb, "--select", JSON.stringify(sel)];
+    // The registry's verb is `remove_worktree`; the command that runs it is
+    // spelled like every other cohors command, with a hyphen.
+    const args = [...globalArgs(), verb.replace(/_/g, "-"), "--select", JSON.stringify(sel)];
     if (verb === "commit") {
       if (!opts.message || !String(opts.message).trim()) throw new CohorsError("failed", "A commit needs a message.");
       args.push("-m", String(opts.message));

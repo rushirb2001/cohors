@@ -1384,6 +1384,8 @@ fn checkouts_app() -> App {
             main: "/repos/shop".into(),
             unpushed,
             unpushed_unique: unpushed,
+            touched: None,
+            locked: false,
         });
         row
     };
@@ -1693,6 +1695,159 @@ fn snapshot_confirm_stash() {
         ]),
     });
     insta::assert_snapshot!(render_to_string(&app, 100, 24));
+}
+
+#[test]
+fn snapshot_confirm_remove_worktrees() {
+    use crate::app::{ConfirmAction, Pending};
+    let mut app = small_app();
+    app.mode = Mode::Confirm;
+    app.confirm = Some(Pending {
+        prompt: "Remove worktrees? 3 worktrees considered, none forced".to_string(),
+        action: ConfirmAction::RemoveWorktrees {
+            ids: vec![RepoId("web-app".to_string())],
+            steps: vec![
+                "web-app: worktree cart-drawer: remove the folder ~/code/web-app/.claude/worktrees/cart-drawer (git worktree remove; its branch stays)".to_string(),
+                "web-app: worktree empty-cart: left alone, it has 3 uncommitted files that removing it would delete".to_string(),
+                "web-app: worktree hotfix: left alone, 2 commits are on no remote, held only here".to_string(),
+            ],
+            removing: 1,
+        },
+    });
+    insta::assert_snapshot!(render_to_string(&app, 110, 24));
+}
+
+/// A repository that has had agents in it for a while holds a dozen worktrees.
+/// Every folder that will be deleted is named, first and in full, however many
+/// there are; only the worktrees left alone are summed up.
+fn removal_with_many_worktrees() -> (crate::app::Pending, Vec<String>) {
+    use crate::app::{ConfirmAction, Pending};
+    let folders: Vec<String> = (1..=11)
+        .map(|n| {
+            format!(
+                "web-app: worktree agent-{n:02}: remove the folder ~/code/web-app/.claude/worktrees/agent-{n:02} (git worktree remove; its branch stays)"
+            )
+        })
+        .collect();
+    let left: Vec<String> = (1..=5)
+        .map(|n| {
+            format!("web-app: worktree busy-{n}: left alone, it has {} uncommitted files that removing it would delete", n + 1)
+        })
+        .collect();
+    let mut steps = folders.clone();
+    steps.extend(left);
+    let pending = Pending {
+        prompt: "Remove worktrees? 11 folders will be deleted, 5 left alone, none forced"
+            .to_string(),
+        action: ConfirmAction::RemoveWorktrees {
+            ids: vec![RepoId("web-app".to_string())],
+            steps,
+            removing: folders.len(),
+        },
+    };
+    (pending, folders)
+}
+
+#[test]
+fn snapshot_confirm_remove_many_worktrees() {
+    let mut app = small_app();
+    app.mode = Mode::Confirm;
+    app.confirm = Some(removal_with_many_worktrees().0);
+    // Tall enough for everything: all eleven folders are on screen, and the
+    // five left alone are two lines and a count.
+    insta::assert_snapshot!(render_to_string(&app, 110, 50));
+}
+
+#[test]
+fn a_long_removal_scrolls_so_every_folder_can_be_read_before_answering() {
+    use crate::app::App;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (pending, folders) = removal_with_many_worktrees();
+    let mut app = small_app();
+    app.mode = Mode::Confirm;
+    app.confirm = Some(pending);
+
+    // On a tall screen all of it fits: nothing to scroll, every folder shown.
+    let tall = render_to_string(&app, 110, 60);
+    for n in 1..=11 {
+        assert!(
+            tall.contains(&format!("agent-{n:02}")),
+            "agent-{n:02}\n{tall}"
+        );
+    }
+    assert_eq!(app.confirm_max.get(), 0);
+    assert!(!tall.contains("↑/↓ scroll"), "{tall}");
+    // Only the worktrees left alone are collapsed.
+    assert!(tall.contains("and 3 more left alone"), "{tall}");
+    assert!(tall.contains("busy-1") && tall.contains("busy-2"), "{tall}");
+    assert!(!tall.contains("busy-4"), "{tall}");
+
+    // On a short one it does not all fit, and says so in the hint bar.
+    let short = render_to_string(&app, 110, 24);
+    let max = app.confirm_max.get();
+    assert!(max > 0, "{short}");
+    assert!(short.contains("↑/↓ scroll"), "{short}");
+    assert!(
+        short.contains("agent-01"),
+        "the first folder leads\n{short}"
+    );
+    assert!(!short.contains("agent-11"), "{short}");
+
+    // The arrows move it a line at a time; the keys do not answer the question.
+    let press = |app: &mut App, code: KeyCode| {
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    };
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.confirm_scroll, 1);
+    assert_eq!(app.mode, Mode::Confirm, "an arrow must not cancel");
+    assert!(app.confirm.is_some());
+    // Every folder is reachable: scroll to the end and the last one is there.
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.confirm_scroll, max);
+    let end = render_to_string(&app, 110, 24);
+    assert!(
+        end.contains("agent-11"),
+        "the last folder is reachable\n{end}"
+    );
+    assert!(!end.contains("agent-01"), "{end}");
+    // Stepping through the whole list shows each folder at some point.
+    press(&mut app, KeyCode::Home);
+    let mut seen: Vec<bool> = vec![false; folders.len()];
+    for _ in 0..=max {
+        let frame = render_to_string(&app, 110, 24);
+        for (n, seen) in seen.iter_mut().enumerate() {
+            *seen |= frame.contains(&format!("agent-{:02}", n + 1));
+        }
+        press(&mut app, KeyCode::Down);
+    }
+    assert!(seen.iter().all(|s| *s), "{seen:?}");
+    // Past the end it stays at the end.
+    assert_eq!(app.confirm_scroll, max);
+
+    // Anything else still answers: the default is No.
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.confirm.is_none());
+    assert_eq!(app.confirm_scroll, 0);
+}
+
+/// A confirmation that fits has no scrolling, and an arrow key still cancels it
+/// (the default is No), as it always did.
+#[test]
+fn an_arrow_cancels_a_confirmation_that_has_nothing_to_scroll() {
+    use crate::app::{ConfirmAction, Pending};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = small_app();
+    app.mode = Mode::Confirm;
+    app.confirm = Some(Pending {
+        prompt: "Stash changes in 1 repo?".to_string(),
+        action: ConfirmAction::BulkStash(vec![RepoId("payments".to_string())]),
+    });
+    render_to_string(&app, 100, 24);
+    assert_eq!(app.confirm_max.get(), 0);
+    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.mode, Mode::Normal);
+    assert!(app.confirm.is_none());
 }
 
 #[test]

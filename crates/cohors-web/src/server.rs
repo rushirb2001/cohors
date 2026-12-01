@@ -456,7 +456,10 @@ fn handle(req: tiny_http::Request, dist: &Assets, fleet: &Fleet, site: &Site, ac
         ),
         (Method::Get, "/api/overview") => {
             let reading = fleet.read(fresh);
-            respond_json(req, &overview_of(&reading, now_secs()))
+            respond_json(
+                req,
+                &overview_of(&reading, fleet.user_home.as_deref(), now_secs()),
+            )
         }
         (Method::Get, "/api/launchpad") => respond_json(req, fleet.read(fresh).launchpad()),
         (Method::Get, "/api/next") => respond_json(req, &next_payload(fleet, &fleet.read(fresh))),
@@ -546,12 +549,22 @@ fn launchpad_for(
 /// `cohors_core::overview`), from the snapshots and the launchpad read with
 /// them, so the numbers match the terminal UI, the editor extension and the
 /// MCP `overview` tool exactly.
-fn overview_of(reading: &Reading, now: i64) -> cohors_core::Overview {
+///
+/// Built with the agents' conversations (`user_home` is where they live; `None`
+/// reads none, as for sample data), so its step about work in worktrees says
+/// what `cohors overview`, `cohors next` and the MCP tools say about it.
+fn overview_of(
+    reading: &Reading,
+    user_home: Option<&std::path::Path>,
+    now: i64,
+) -> cohors_core::Overview {
     let launchpad = reading.launchpad();
-    cohors_core::overview(
+    let sessions = cohors_fleet::sessions_for_guidance(reading.snapshots(), user_home, now);
+    cohors_core::overview::overview_with_sessions(
         reading.snapshots(),
         &launchpad.entries,
         &launchpad.board,
+        &sessions,
         now,
     )
 }
@@ -938,6 +951,7 @@ mod tests {
         let scan: Arc<ScanFn> = Arc::new(demo_fleet);
         let o = overview_of(
             &Fleet::new(Source::from(scan), true, false).read(false),
+            None,
             NOW,
         );
         assert_eq!(o.figures.repos, demo_fleet().len());
@@ -947,9 +961,80 @@ mod tests {
         let none: Arc<ScanFn> = Arc::new(Vec::new);
         let empty = overview_of(
             &Fleet::new(Source::from(none), false, false).read(false),
+            None,
             NOW,
         );
         assert!(empty.actions.is_empty() && empty.repos.is_empty());
+    }
+
+    /// `/api/overview` must guide a worktree exactly as `cohors overview`, the
+    /// MCP `overview` tool and the dashboard do: with the conversation found on
+    /// disk, "hand it back" rather than "commit and push" (which is what an
+    /// overview built without the conversations says).
+    #[test]
+    fn the_overview_guides_worktree_work_like_the_other_surfaces() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let wt_path = root.join(".claude/worktrees/empty-cart");
+        std::fs::create_dir_all(&wt_path).unwrap();
+
+        // The demo repository with one worktree, quiet for two hours.
+        let mut fleet = demo_fleet();
+        fleet.retain(|r| r.name == "web-app");
+        fleet[0].path = Some(camino::Utf8PathBuf::from_path_buf(root).unwrap());
+        fleet[0].worktrees.retain(|w| w.name == "empty-cart");
+        fleet[0].worktrees[0].path = camino::Utf8PathBuf::from_path_buf(wt_path.clone()).unwrap();
+        fleet[0].worktrees[0].touched = Some(NOW - 7200);
+
+        // A Claude Code conversation that ran in it, last active an hour ago.
+        let projects = home
+            .path()
+            .join(".claude/projects")
+            .join(cohors_fleet::launchpad::sessions::claude_folder(&wt_path));
+        std::fs::create_dir_all(&projects).unwrap();
+        let file = projects.join("aaaa1111-2222-4333-8444-555566667777.jsonl");
+        let line = json!({
+            "type": "user", "cwd": wt_path.to_string_lossy(),
+            "message": { "content": "finish the empty cart" }
+        });
+        std::fs::write(&file, format!("{line}\n")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs((NOW - 3600) as u64),
+            )
+            .unwrap();
+
+        let reading = Reading::Scanned {
+            snapshots: fleet.clone(),
+            launchpad: LaunchpadBundle {
+                entries: Vec::new(),
+                board: Default::default(),
+                recent_activity: Vec::new(),
+            },
+        };
+        let guide = |o: &cohors_core::Overview| {
+            o.actions
+                .iter()
+                .find_map(|a| a.guide.clone())
+                .expect("the worktree step carries a guide")
+        };
+        let served = overview_of(&reading, Some(home.path()), NOW);
+        let cli = cohors_fleet::overview_with_sessions(&fleet, None, Some(home.path()), NOW);
+        assert_eq!(guide(&served), guide(&cli));
+        assert_eq!(
+            guide(&served).kind,
+            cohors_core::OptionKind::HandBack,
+            "{:?}",
+            guide(&served)
+        );
+        // Without the conversations (sample data) it is the engine's answer
+        // for a worktree nobody can be handed back to.
+        let bare = overview_of(&reading, None, NOW);
+        assert_eq!(guide(&bare).kind, cohors_core::OptionKind::Save);
     }
 
     #[test]

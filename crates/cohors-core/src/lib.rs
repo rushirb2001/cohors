@@ -11,6 +11,7 @@
 //! - [`overview`] — the one model every front-end draws: what to do next and why.
 //! - [`agents`] — the agent runners cohors can start and the prompts it hands them.
 //! - [`lookup`] — finding the one repo a typed name means, and close names on a miss.
+//! - [`options`] — what can be done with one checkout, and which option is best.
 //!
 //! ## WASM safety (non-negotiable)
 //!
@@ -31,6 +32,7 @@ pub mod hooks;
 pub mod launchpad;
 pub mod lookup;
 pub mod model;
+pub mod options;
 pub mod overview;
 pub mod provider;
 pub mod search;
@@ -50,6 +52,9 @@ pub use model::{
     Branch, CiStatus, CommitMeta, Contributor, LinkedRow, LinkedWorktree, PullRequest,
     RemoteDetail, RemoteInfo, RemoteKind, RepoId, RepoOperation, RepoRef, RepoSnapshot, TagInfo,
     Upstream, WorktreeStatus, classify_remote, lone_repository, remote_host,
+};
+pub use options::{
+    Guide, Maker, OptionKind, OptionsReport, Target, TargetError, WorkOption, find_target, maker_of,
 };
 pub use overview::{
     ActionKind, KeyFigures, NextAction, Overview, RepoCommits, RepoLine, RepoWork, SuggestedAction,

@@ -297,8 +297,11 @@ pub fn last_component(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// A verb with its first letter capitalised: `fetch` → `Fetch`.
+/// A verb with its first letter capitalised: `fetch` → `Fetch`. A verb's
+/// underscore reads as the space it stands for: `remove_worktree` →
+/// `Remove worktree`.
 pub fn capitalise(word: &str) -> String {
+    let word = word.replace('_', " ");
     let mut chars = word.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),

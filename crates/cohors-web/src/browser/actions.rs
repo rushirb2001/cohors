@@ -115,6 +115,9 @@ fn describe(verb: &str) -> &'static str {
         }
         "commit" => "Stages every change in each one (git add -A) and commits it with one message.",
         "stash" => "Runs git stash push in each one, parking its tracked changes.",
+        "remove_worktree" => {
+            "Removes each linked worktree of these that holds nothing which is not already on a remote (git worktree remove, never forced). Every other worktree is left alone, and a removed worktree's branch stays."
+        }
         "run" => "Runs one shell command in the folder of each one and collects the output.",
         _ => "",
     }
@@ -132,6 +135,11 @@ pub fn request(cx: Ctx, verb: &str, selector: Value) {
         // is typed into the confirmation dialog afterwards.
         if verb == "commit" {
             preview["message"] = json!("(preview)");
+        }
+        // This verb removes worktrees and nothing else, and the server wants
+        // the call to say so.
+        if verb == "remove_worktree" {
+            preview["worktrees"] = json!(true);
         }
         if verb == "run" {
             preview["command"] = json!("(preview)");
@@ -199,6 +207,9 @@ fn run(cx: Ctx, pending: Pending, text: String) {
     }
     if verb == "commit" {
         body["message"] = json!(text);
+    }
+    if verb == "remove_worktree" {
+        body["worktrees"] = json!(true);
     }
     if verb == "run" {
         body["command"] = json!(text);

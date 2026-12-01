@@ -647,6 +647,54 @@ fn a_dirty_worktree_says_when_its_files_were_last_changed_and_a_clean_one_does_n
     assert_eq!(touched(), None);
 }
 
+/// A worktree that is a row of the fleet (a lone repository's worktrees, or
+/// one kept beside its repository) is read on its own, so its row has to carry
+/// what its repository's list does: when its files last changed and whether it
+/// is locked. A write layer handed only the row cannot otherwise tell an agent
+/// writing right now from one that left.
+#[test]
+fn a_worktree_read_as_a_row_says_when_its_files_changed_and_whether_it_is_locked() {
+    let tmp = TempDir::new().unwrap();
+    let work = repo_with_remote(tmp.path());
+    git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            ".claude/worktrees/agent-a",
+            "-b",
+            "worktree-agent-a",
+        ],
+    );
+    let agent = work.join(".claude/worktrees/agent-a");
+    let row = || {
+        let snap = snapshot_repo(&repo_ref(&agent), COMMIT_TS);
+        snap.linked.expect("a worktree read on its own is a row")
+    };
+
+    // Clean and not locked: nothing to date, nothing held.
+    let clean = row();
+    assert_eq!((clean.touched, clean.locked), (None, false));
+
+    // Uncommitted files: the newest one's time, as the repository's list says.
+    write(&agent, "old.txt", "1");
+    write(&agent, "new.txt", "2");
+    set_mtime(&agent.join("old.txt"), 1_650_000_000);
+    set_mtime(&agent.join("new.txt"), 1_650_000_500);
+    assert_eq!(row().touched, Some(1_650_000_500));
+    let listed = snapshot_repo(&repo_ref(&work), COMMIT_TS);
+    assert_eq!(listed.worktrees[0].touched, row().touched);
+
+    // `git worktree lock` shows on the row, as on the list.
+    git(&work, &["worktree", "lock", ".claude/worktrees/agent-a"]);
+    assert!(row().locked);
+    let listed = snapshot_repo(&repo_ref(&work), COMMIT_TS);
+    assert!(listed.worktrees[0].locked);
+    git(&work, &["worktree", "unlock", ".claude/worktrees/agent-a"]);
+    assert!(!row().locked);
+}
+
 #[test]
 fn unreadable_repo_becomes_error_snapshot_not_panic() {
     // A path that exists but isn't a git repo → gix open fails → error snapshot.

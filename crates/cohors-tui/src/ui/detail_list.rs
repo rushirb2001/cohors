@@ -209,6 +209,8 @@ fn worktree_as_row(repo: &RepoSnapshot, worktree: &cohors_core::LinkedWorktree) 
             main: main.clone(),
             unpushed: worktree.unpushed,
             unpushed_unique: worktree.unpushed_unique,
+            touched: worktree.touched,
+            locked: worktree.locked,
         });
     }
     row

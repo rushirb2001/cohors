@@ -1210,6 +1210,8 @@ pub(crate) fn render_confirm(frame: &mut Frame, full: Rect, app: &App, theme: &T
         ConfirmAction::AgentSetup(id) => std::slice::from_ref(id),
         ConfirmAction::ResumeAgent { repo, .. } => std::slice::from_ref(repo),
         ConfirmAction::Remote { ids, .. } => ids.as_slice(),
+        // Its steps are listed below, one per worktree, instead of names.
+        ConfirmAction::RemoveWorktrees { .. } => &[],
         // Every repository: the prompt says how many, and a list of all of
         // them would bury it.
         ConfirmAction::FetchAll => &[],
@@ -1227,13 +1229,77 @@ pub(crate) fn render_confirm(frame: &mut Frame, full: Rect, app: &App, theme: &T
     // y / n keys live in the footer hint bar (`y confirm · N / Esc cancel`), so the
     // body doesn't repeat them.
     let names_str = names.join(", ");
-    let w = 60.min(full.width.saturating_sub(4)).max(24);
+    // What the dialog lists under its question: the repositories' names, or,
+    // for a removal, each worktree's step (the folder that goes, or why not).
+    //
+    // Every folder that will be deleted is listed, first and in full: it is
+    // what the person is agreeing to, so no count or "and N more" may stand in
+    // for one. A list longer than the screen scrolls instead. Only the
+    // worktrees that are LEFT ALONE are summed up when there are many (the
+    // dry run, `cohors remove-worktree -n`, names each reason).
+    const LEFT_ALONE_SHOWN: usize = 3;
+    let removal = matches!(pending.action, ConfirmAction::RemoveWorktrees { .. });
+    let listed: Vec<String> = match &pending.action {
+        ConfirmAction::RemoveWorktrees {
+            steps, removing, ..
+        } => {
+            let (deleted, left_alone) = steps.split_at((*removing).min(steps.len()));
+            let mut lines: Vec<String> = deleted.iter().map(|s| crate::ui::text::safe(s)).collect();
+            if left_alone.len() <= LEFT_ALONE_SHOWN {
+                lines.extend(left_alone.iter().map(|s| crate::ui::text::safe(s)));
+            } else {
+                let shown = LEFT_ALONE_SHOWN - 1;
+                lines.extend(
+                    left_alone
+                        .iter()
+                        .take(shown)
+                        .map(|s| crate::ui::text::safe(s)),
+                );
+                lines.push(format!(
+                    "and {} more left alone (cohors remove-worktree -n names each reason)",
+                    left_alone.len() - shown
+                ));
+            }
+            lines
+        }
+        _ => vec![names_str],
+    };
+    let w = if removal {
+        // Folders are long: give the steps room.
+        100.min(full.width.saturating_sub(4)).max(24)
+    } else {
+        60.min(full.width.saturating_sub(4)).max(24)
+    };
     let inner_w = w.saturating_sub(4).max(1); // borders(2) + h-padding(2)
-    let wrapped = |s: &str| (s.chars().count() as u16).div_ceil(inner_w).max(1);
-    let content_h = wrapped(&pending.prompt) + 1 + wrapped(&names_str); // prompt + gap + names
-    let h = (content_h + 6) // +2 header, +2 footer, +2 border
+    // How many rows a line takes once wrapped. A removal's lines are counted
+    // word by word the way the paragraph wraps them (an under-count would clip
+    // the last folder); the other dialogs keep their simple estimate.
+    let rows = |s: &str| {
+        if removal {
+            wrap_rows(s, inner_w)
+        } else {
+            (s.chars().count() as u16).div_ceil(inner_w).max(1)
+        }
+    };
+    // prompt + gap + list, summed wide so a very long list cannot overflow.
+    let content_rows: u32 = u32::from(rows(&pending.prompt))
+        + 1
+        + listed.iter().map(|l| u32::from(rows(l))).sum::<u32>();
+    let content_h = content_rows.min(u32::from(u16::MAX)) as u16;
+    let h = (content_h.saturating_add(6)) // +2 header, +2 footer, +2 border
         .min(full.height.saturating_sub(2))
         .max(7);
+    // What the body can show is the dialog less its border, header and footer.
+    // A removal that needs more scrolls (the keys are in `on_key_confirm`);
+    // the renderer says how far, before the hint bar reads it.
+    let body_h = h.saturating_sub(6);
+    let max_scroll = if removal {
+        content_h.saturating_sub(body_h)
+    } else {
+        0
+    };
+    app.confirm_max.set(max_scroll);
+    let offset = app.confirm_scroll.min(max_scroll);
     let area = Rect {
         x: full.x + full.width.saturating_sub(w) / 2,
         y: full.y + full.height.saturating_sub(h) / 2,
@@ -1248,18 +1314,51 @@ pub(crate) fn render_confirm(frame: &mut Frame, full: Rect, app: &App, theme: &T
     frame.render_widget(block, area);
     let inner = render_modal_header(frame, area, inner, theme, Line::from("Confirm").bold());
     let inner = render_modal_hints(frame, area, inner, app, theme);
-    let lines = vec![
+    let mut lines = vec![
         Line::from(Span::styled(
             pending.prompt.clone(),
             Style::new().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        Line::from(Span::styled(names_str, theme.dim())),
     ];
+    lines.extend(
+        listed
+            .into_iter()
+            .map(|l| Line::from(Span::styled(l, theme.dim()))),
+    );
     frame.render_widget(
-        Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),
+        Paragraph::new(Text::from(lines))
+            .wrap(Wrap { trim: false })
+            .scroll((offset, 0)),
         inner,
     );
+}
+
+/// How many rows `text` takes when wrapped to `width` columns the way a
+/// paragraph with `Wrap { trim: false }` does: words stay whole and move to the
+/// next row when they do not fit, and a word longer than a row is broken. Used
+/// where an under-count would cut a line off (a removal's folder list).
+fn wrap_rows(text: &str, width: u16) -> u16 {
+    let width = usize::from(width.max(1));
+    let mut rows = 1usize;
+    let mut used = 0usize;
+    for word in text.split(' ') {
+        let len = word.chars().count();
+        // A space goes before every word but the first on a row.
+        let needed = if used == 0 { len } else { used + 1 + len };
+        if needed <= width {
+            used = needed;
+        } else if len <= width {
+            rows += 1;
+            used = len;
+        } else {
+            // Longer than a row: it fills whole rows, and the rest starts a row.
+            let extra = if used == 0 { 0 } else { 1 };
+            rows += extra + (len - 1) / width;
+            used = len - ((len - 1) / width) * width;
+        }
+    }
+    rows.min(usize::from(u16::MAX)) as u16
 }
 
 /// The "Open with…" picker: a centered list of installed editors plus "Reveal

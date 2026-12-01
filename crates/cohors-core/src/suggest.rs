@@ -183,6 +183,19 @@ pub fn action_command(kind: ActionKind) -> String {
     command_line(&args)
 }
 
+/// The command that carries out a "Do next" step: for work in worktrees, the
+/// options engine's recommendation for the worktree that most needs it (the
+/// step's `guide`); for every other step, [`action_command`].
+///
+/// A surface that prints a step's command asks here, so `cohors overview`,
+/// `cohors next`, the dashboard and the MCP tools cannot say different things.
+pub fn step_command(action: &crate::overview::NextAction) -> String {
+    match &action.guide {
+        Some(guide) => guide.command.clone(),
+        None => action_command(action.kind),
+    }
+}
+
 /// How likely `session` is the one to pick up, or `None` when it is too old.
 /// Recency leads; a session in the repo you are in, in a repo that still has
 /// uncommitted work made after its last commit, or on the branch that is
@@ -347,18 +360,44 @@ pub fn suggest(
         } else {
             0
         };
+        // What carries a step out: the options engine's recommendation for
+        // work in worktrees, else the step's own command.
+        let (command, args, program, why) = match &action.guide {
+            // One cohors command that needs nothing typed in: `cohors next N`
+            // can run it.
+            Some(guide) if !guide.args.is_empty() => (
+                guide.command.clone(),
+                guide.args.clone(),
+                cohors_program(),
+                guide_why(action, guide),
+            ),
+            // A chain, or a commit that needs a message: for the person to
+            // read and run. It is a shell line, so it is not cohors' to run.
+            Some(guide) => (
+                guide.command.clone(),
+                vec!["-c".to_string(), guide.command.clone()],
+                "sh".to_string(),
+                guide_why(action, guide),
+            ),
+            None => (
+                action_command(action.kind),
+                action_args(action.kind)
+                    .iter()
+                    .map(|a| a.to_string())
+                    .collect(),
+                cohors_program(),
+                action.why.clone(),
+            ),
+        };
         out.push(Suggestion {
             kind: SuggestionKind::Act,
             title: action.title.clone(),
-            why: action.why.clone(),
-            command: action_command(action.kind),
-            args: action_args(action.kind)
-                .iter()
-                .map(|a| a.to_string())
-                .collect(),
+            why,
+            command,
+            args,
             repo: (action.repos.len() == 1).then(|| action.repos[0].clone()),
             score: weight + bonus,
-            program: cohors_program(),
+            program,
             tip: None,
             label: None,
         });
@@ -411,6 +450,17 @@ pub fn suggest(
     out.sort_by_key(|s| std::cmp::Reverse(s.score));
     out.truncate(limit.max(1));
     out
+}
+
+/// A step's reason, with where its command starts: the command is about one
+/// worktree, and the step may be about several.
+fn guide_why(action: &crate::overview::NextAction, guide: &crate::options::Guide) -> String {
+    format!(
+        "{} Start with {}: {}.",
+        action.why,
+        guide.target,
+        guide.label.to_lowercase()
+    )
 }
 
 /// A task or prompt id: lowercase letters, digits and single dashes.
@@ -1208,5 +1258,72 @@ mod tests {
         assert!(out.get("tip").is_none() && out["program"] == "cohors");
         assert_eq!(tip_label(TIP_WEB), Some("open your fleet in the browser"));
         assert_eq!(tip_label("nope"), None);
+    }
+
+    /// The step about work in worktrees says what the options engine says:
+    /// one cohors command runs (`cohors next N`); a chain or a commit that
+    /// needs a message is printed for a person instead.
+    #[test]
+    fn the_worktree_step_is_the_options_recommendation() {
+        use crate::model::{Branch, LinkedWorktree, Upstream, WorktreeStatus};
+        let mut repo = crate::model::sample("a", "a", false, 0, 0, None);
+        repo.remote_url = Some("git@github.com:acme/a.git".to_string());
+        repo.upstream = Some(Upstream {
+            name: "origin/main".to_string(),
+            ahead: 0,
+            behind: 0,
+        });
+        let wt = |files: u32, unpushed: u32| LinkedWorktree {
+            name: "agent-a".to_string(),
+            path: "/repos/a/.claude/worktrees/agent-a".into(),
+            branch: Branch::Named("worktree-agent-a".to_string()),
+            status: WorktreeStatus {
+                untracked: files,
+                ..Default::default()
+            },
+            unpushed,
+            unpushed_unique: unpushed,
+            last_commit: None,
+            touched: (files > 0).then_some(NOW - 2 * HOUR),
+            locked: false,
+            missing: false,
+        };
+        let step_of = |repo: &crate::model::RepoSnapshot| {
+            let o = crate::overview::overview(
+                std::slice::from_ref(repo),
+                &[],
+                &Default::default(),
+                NOW,
+            );
+            suggest(&o, &[], None, NOW, 10)
+                .into_iter()
+                .find(|s| s.kind == SuggestionKind::Act && s.title.starts_with("Back up"))
+                .expect("a worktree step")
+        };
+
+        // Unpushed commits only: push, one command cohors can run.
+        repo.worktrees = vec![wt(0, 2)];
+        let s = step_of(&repo);
+        assert_eq!(s.command, "cohors push a/agent-a");
+        assert_eq!(s.args, ["push", "a/agent-a"]);
+        assert!(s.runs_cohors());
+        assert!(
+            s.why.contains("Start with a/agent-a: push the commits."),
+            "{}",
+            s.why
+        );
+        // The old advice, a blanket push of every worktree holding work, is gone.
+        assert!(!s.command.contains("worktree-work"));
+
+        // Uncommitted files and no agent: a save, which needs a message, so
+        // it is a line for a person, not something `next N` runs.
+        repo.worktrees = vec![wt(3, 0)];
+        let s = step_of(&repo);
+        assert_eq!(
+            s.command,
+            "cohors commit -m '<message>' a/agent-a && cohors push a/agent-a"
+        );
+        assert!(!s.runs_cohors());
+        assert!(s.copyable());
     }
 }

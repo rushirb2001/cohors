@@ -15,6 +15,10 @@ pub enum Command {
     /// Commit staged + unstaged changes across the target repos with this message
     /// (`:commit <message>`). Opens a confirmation modal before acting.
     Commit(String),
+    /// Remove the target repos' linked worktrees that hold nothing which is
+    /// not already on a remote (`:remove-worktree`). Opens a confirmation
+    /// that lists each folder before anything is deleted.
+    RemoveWorktree,
     Refresh,
     Standup,
     /// Open the launchpad view (`:launchpad` / `:tasks`).
@@ -67,6 +71,10 @@ pub fn parse(input: &str) -> Option<Command> {
         "push" | "p" => Some(Command::Push),
         // `commit` needs a message; with none it's invalid (not a repo jump).
         "commit" | "ci" => (!arg.is_empty()).then(|| Command::Commit(arg.to_string())),
+        // Never a bare key: only a typed command, then a confirmation.
+        "remove-worktree" | "remove-worktrees" | "rw" if arg.is_empty() => {
+            Some(Command::RemoveWorktree)
+        }
         "refresh" | "r" => Some(Command::Refresh),
         "standup" | "st" => Some(Command::Standup),
         "launchpad" | "tasks" | "lp" => Some(Command::Launchpad),
@@ -87,11 +95,12 @@ pub fn parse(input: &str) -> Option<Command> {
 
 /// The commands [`parse`] understands, as tab completion offers them, and
 /// whether each takes an argument (so completion can leave a space after it).
-const VERBS: [(&str, bool); 13] = [
+const VERBS: [(&str, bool); 14] = [
     ("fetch", false),
     ("pull", false),
     ("push", false),
     ("commit", true),
+    ("remove-worktree", false),
     ("sort", true),
     ("dirty", false),
     ("filter", true),
@@ -389,6 +398,17 @@ fn parse_sort(arg: &str) -> Option<SortMode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_worktrees_is_a_typed_command_and_takes_no_argument() {
+        assert_eq!(parse(":remove-worktree"), Some(Command::RemoveWorktree));
+        assert_eq!(parse("remove-worktrees"), Some(Command::RemoveWorktree));
+        assert_eq!(parse(":rw"), Some(Command::RemoveWorktree));
+        // It acts on the repos in view, so a name after it is not a command.
+        assert_eq!(parse(":remove-worktree api"), None);
+        // Tab completion offers it like every other command.
+        assert_eq!(completions("remove", &[]), ["remove-worktree"]);
+    }
 
     #[test]
     fn parses_representative_commands() {

@@ -370,6 +370,7 @@ const VERB_INFO = {
   push:   { title: "Push",   detail: "Runs git push. It never force-pushes. A branch with no upstream is published.", confirm: true },
   commit: { title: "Commit", detail: "Stages everything (git add -A) and commits with one message in each repository.", confirm: true },
   stash:  { title: "Stash",  detail: "Runs git stash push for tracked changes.", confirm: true },
+  remove_worktree: { title: "Remove worktrees", detail: "Runs git worktree remove on each linked worktree that holds nothing which is not already on a remote. Never forced. Every other worktree is left alone, and a removed one's branch stays.", confirm: true },
   run:    { title: "Run a command", detail: "Runs one shell command in each selected repository's folder, at most two minutes in each. It can change whatever the command changes.", confirm: true },
 };
 

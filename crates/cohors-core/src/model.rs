@@ -168,6 +168,16 @@ pub struct LinkedWorktree {
 }
 
 impl LinkedWorktree {
+    /// Whether `key` names it: its name, its folder's name, its full path or
+    /// its branch. How a person (or an agent) points at one worktree.
+    pub fn answers_to(&self, key: &str) -> bool {
+        let key = key.trim().trim_end_matches('/');
+        self.name == key
+            || self.path.as_str() == key
+            || self.path.file_name() == Some(key)
+            || matches!(&self.branch, Branch::Named(b) if b == key)
+    }
+
     /// Whether it holds anything that is not safely on a remote: uncommitted
     /// files, or commits that were never pushed.
     pub fn holds_work(&self) -> bool {
@@ -500,6 +510,17 @@ pub struct LinkedRow {
     /// Equal to `unpushed` until the row's repository is read beside it.
     #[serde(default)]
     pub unpushed_unique: u32,
+    /// When its uncommitted files were last changed (Unix seconds), as
+    /// [`LinkedWorktree::touched`] says it for a worktree listed under its
+    /// repository. A row has to carry it too: it is how a write layer that is
+    /// handed only the row can tell an agent writing right now from one that
+    /// left. `None` when it has no uncommitted files, or the times could not
+    /// be read (a write layer then treats a dirty row as possibly in use).
+    #[serde(default)]
+    pub touched: Option<i64>,
+    /// Locked with `git worktree lock`, so git will not remove it.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// The repository every row belongs to, when the rows are one repository's
@@ -520,6 +541,32 @@ impl RepoSnapshot {
             Some(linked) => Some(linked.main.as_path()),
             None => self.path.as_deref(),
         }
+    }
+
+    /// This row as the linked worktree it is, when it is one (a lone
+    /// repository's worktrees, or one kept beside its repository, are rows).
+    ///
+    /// Everything that acts on or judges "a linked worktree" (the guards, the
+    /// removal rule, the options engine) is written against
+    /// [`LinkedWorktree`], so a row is turned into one here rather than each of
+    /// them re-reading the row's fields its own way. The name is the folder's,
+    /// which is what a person types. `None` for a main checkout or a row with
+    /// no folder.
+    pub fn as_linked_worktree(&self) -> Option<LinkedWorktree> {
+        let linked = self.linked.as_ref()?;
+        let path = self.path.clone()?;
+        Some(LinkedWorktree {
+            name: path.file_name().unwrap_or(&self.name).to_string(),
+            path,
+            branch: self.branch.clone(),
+            status: self.worktree,
+            unpushed: linked.unpushed,
+            unpushed_unique: linked.unpushed_unique,
+            last_commit: self.last_commit.clone(),
+            touched: linked.touched,
+            locked: linked.locked,
+            missing: false,
+        })
     }
 
     /// Convenience constructor for a repo that couldn't be read. The branch is

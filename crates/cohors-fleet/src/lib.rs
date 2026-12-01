@@ -15,6 +15,7 @@ mod detail;
 mod detect;
 pub mod known;
 mod live;
+mod options;
 mod overview;
 mod scanner;
 mod suggest;
@@ -25,7 +26,10 @@ pub mod watch;
 pub use checkout::{Checkout, checkout_at, repository_with_worktrees_at};
 pub use detail::{DetailBundle, detail_bundle};
 pub use detect::{Candidate, candidates, detect_roots};
-pub use overview::{LaunchpadBundle, fleet_commits, launchpad_bundle, overview};
+pub use options::{options_report, sessions_for_guidance, sessions_of};
+pub use overview::{
+    LaunchpadBundle, fleet_commits, launchpad_bundle, overview, overview_with_sessions,
+};
 pub use scanner::{Discovery, FleetError, Scanner};
 pub use suggest::{Suggestions, agent_sessions, repo_containing, suggestions};
 // Live updates: the one change source every front-end subscribes to (`watch`).

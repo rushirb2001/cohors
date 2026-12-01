@@ -77,6 +77,13 @@ pub fn registry() -> &'static [ActionDef] {
             summary: "git stash push (tracked changes) across the selected repos — a safe way to park work, e.g. before a bulk pull or run on dirty repos. Requires a selector. Executing needs --allow-writes AND confirm:true; dry_run:true previews the target set with neither.",
         },
         ActionDef {
+            verb: "remove_worktree",
+            tier: Tier::Write,
+            needs_confirm: true,
+            destructive: true,
+            summary: "git worktree remove across the linked worktrees of the selected repos, where coding agents leave their work. Removes a worktree only when nothing in it is lost by it: it is clean (nothing uncommitted or untracked), every commit it holds is on a remote, it is not locked, it is not the main checkout, no agent is working in it, and it holds no ignored file (a .env, a local settings file) that exists nowhere else; ignored build folders such as node_modules and target do not hold it back and are named in the preview. Every other worktree is left alone and the result says why. Never --force; the worktree's branch stays, so its commits stay reachable. A call must pass worktrees: true (the opt-in every call that reaches into worktrees needs); worktree (a name, folder or branch) picks one. Requires a selector. Executing needs --allow-writes AND confirm:true; dry_run:true previews exactly which folders would be removed and which are left, with neither.",
+        },
+        ActionDef {
             verb: "run",
             tier: Tier::Run,
             needs_confirm: true,

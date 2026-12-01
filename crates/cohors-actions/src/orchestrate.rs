@@ -120,8 +120,50 @@ pub fn includes_worktrees(args: &Value) -> bool {
         .unwrap_or(false)
 }
 
+/// What a `remove_worktree` call considers in one repository: where to run
+/// `git worktree remove` from (the main checkout), the worktrees it looks at
+/// (`only` narrows them to the one a name, folder or branch picks), and
+/// whether the repository has a remote.
+///
+/// A row that is itself a linked worktree (a lone repository's worktrees are
+/// rows) is its own single worktree, removed from its repository's main
+/// checkout. `None` for a row with no folder.
+pub fn removal_scope(
+    s: &RepoSnapshot,
+    only: Option<&str>,
+) -> Option<(camino::Utf8PathBuf, Vec<cohors_core::LinkedWorktree>, bool)> {
+    let has_remote = s.remote_url.is_some() || s.upstream.is_some();
+    match &s.linked {
+        Some(linked) => {
+            // The same worktree every other guard and the options engine see,
+            // built once from the row (with the file times and lock it carries).
+            let wt = s.as_linked_worktree()?;
+            let picked = only.is_none_or(|k| wt.answers_to(k));
+            Some((
+                linked.main.clone(),
+                if picked { vec![wt] } else { Vec::new() },
+                has_remote,
+            ))
+        }
+        None => Some((
+            s.path.clone()?,
+            s.worktrees
+                .iter()
+                .filter(|w| only.is_none_or(|k| w.answers_to(k)))
+                .cloned()
+                .collect(),
+            has_remote,
+        )),
+    }
+}
+
 /// A `dry_run` preview: the exact target set + the action, with no side effects.
-pub fn dry_run_preview(action: Value, targets: &[RepoSnapshot], worktrees: bool) -> Value {
+pub fn dry_run_preview(
+    action: Value,
+    targets: &[RepoSnapshot],
+    worktrees: bool,
+    now: i64,
+) -> Value {
     // A push or a commit can also act in each repo's linked worktrees (with
     // `worktrees: true`); the preview names what it would do there, or what
     // it leaves, so nothing moves unseen and nothing is missed unseen.
@@ -132,11 +174,29 @@ pub fn dry_run_preview(action: Value, targets: &[RepoSnapshot], worktrees: bool)
     } else {
         ""
     };
+    // A removal names each folder that would be deleted and each one left.
+    let removal = action
+        .get("remove_worktree")
+        .map(|picked| picked.as_str().map(str::to_string));
     let repos: Vec<Value> = targets
         .iter()
         .map(|s| {
             let mut row = json!({ "repo": s.id.0, "name": s.name, "path": s.path });
-            let lines = crate::git::worktree_preview(verb, &s.worktrees, worktrees);
+            let lines = match &removal {
+                Some(only) => match removal_scope(s, only.as_deref()) {
+                    Some((main, picked, has_remote)) if !picked.is_empty() => {
+                        crate::git::removal_preview(
+                            &main,
+                            &picked,
+                            has_remote,
+                            now,
+                            crate::git::RemoveOptions::default(),
+                        )
+                    }
+                    _ => vec!["no linked worktrees to remove".to_string()],
+                },
+                None => crate::git::worktree_preview(verb, &s.worktrees, worktrees),
+            };
             if !lines.is_empty() {
                 row["worktrees"] = json!(lines);
             }
@@ -174,6 +234,10 @@ pub fn worktree_block(snap: &RepoSnapshot) -> Option<String> {
 /// per-repo primitive from [`crate::git`]. When `guard_worktree` is set (the
 /// worktree-mutating verbs), repos with a [`worktree_block`] are skipped with
 /// an explaining message instead of being operated on.
+///
+/// A repo's result is `ok: true` only when its op did something or found
+/// nothing to do. One a guard left alone is `ok: false, skipped: true`, so a
+/// summary never counts work that was not done as done.
 #[allow(clippy::too_many_arguments)]
 pub fn git_action(
     tool: &str,
@@ -184,8 +248,9 @@ pub fn git_action(
     now: i64,
     guard_worktree: bool,
     authorize: impl Fn() -> Result<(), String>,
-    op: impl Fn(&RepoSnapshot) -> Result<String, String> + Sync,
+    op: impl Fn(&RepoSnapshot) -> crate::git::Outcome + Sync,
 ) -> Result<Value, String> {
+    use crate::git::Outcome;
     let selector = action_selector(args);
     let targets = resolve_targets(&selector, snaps, now);
     if targets.is_empty() {
@@ -196,7 +261,12 @@ pub fn git_action(
     // a caller can preview the exact target set (even on a read-only surface) for
     // a human to approve, then enable the tier and act.
     if is_dry_run(args) {
-        return Ok(dry_run_preview(action, &targets, includes_worktrees(args)));
+        return Ok(dry_run_preview(
+            action,
+            &targets,
+            includes_worktrees(args),
+            now,
+        ));
     }
     authorize()?;
     // Per-repo ops fan out on the shared bounded pool (order preserved), so a
@@ -207,8 +277,11 @@ pub fn git_action(
             return json!({ "repo": s.id.0, "ok": false, "skipped": true, "message": reason });
         }
         match op(s) {
-            Ok(message) => json!({ "repo": s.id.0, "ok": true, "message": message }),
-            Err(message) => json!({ "repo": s.id.0, "ok": false, "message": message }),
+            Outcome::Done(message) => json!({ "repo": s.id.0, "ok": true, "message": message }),
+            Outcome::Skipped(message) => {
+                json!({ "repo": s.id.0, "ok": false, "skipped": true, "message": message })
+            }
+            Outcome::Failed(message) => json!({ "repo": s.id.0, "ok": false, "message": message }),
         }
     });
     let ok = results.iter().filter(|r| r["ok"] == true).count();

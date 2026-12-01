@@ -50,10 +50,16 @@ pub fn live_view(
     user_home: Option<&Path>,
     now: i64,
 ) -> LiveView {
-    let overview = cohors_core::overview(snapshots, entries, board, now);
+    // The conversations first: the overview's step about work in worktrees
+    // takes its words and command from the options engine, which hands the work
+    // back to an agent when a conversation is found. Built without them, this
+    // payload (the web page, the editor extension) would say "commit and push"
+    // where `cohors overview`, `cohors next` and the MCP tools say "hand back".
     let sessions = user_home
         .map(|home| crate::agent_sessions(snapshots, home, now))
         .unwrap_or_default();
+    let overview =
+        cohors_core::overview::overview_with_sessions(snapshots, entries, board, &sessions, now);
     let list = cohors_core::suggest::suggest(&overview, &sessions, here, now, LIVE_SUGGESTIONS);
     let suggestions = pair_sessions(list, &sessions, &overview);
     LiveView {
@@ -146,6 +152,43 @@ mod tests {
         let json = serde_json::to_value(resumes[0]).unwrap();
         assert_eq!(json["kind"], "resume");
         assert!(json["title"].is_string() && json["session"]["id"].is_string());
+    }
+
+    /// What an overview's worktree step guides the user to do: the guide of
+    /// the one step about work waiting in worktrees.
+    fn worktree_guide(overview: &Overview) -> cohors_core::options::Guide {
+        overview
+            .actions
+            .iter()
+            .find_map(|a| a.guide.clone())
+            .expect("the worktree step carries a guide")
+    }
+
+    /// The point of the options engine is that no surface gives its own advice:
+    /// the live payload (the web page's `/api/next`, `cohors watch --json` for
+    /// the editor extension) must guide a worktree exactly as `cohors overview`
+    /// does, with the conversation found on disk, not "commit and push".
+    #[test]
+    fn the_live_view_guides_worktree_work_the_way_the_overview_does() {
+        use crate::options::tests::{NOW, fleet_with_a_session};
+        let home = tempfile::tempdir().unwrap();
+        let (mut fleet, _folder) = fleet_with_a_session(home.path());
+        // Only the worktree the conversation ran in, so it is the one guided.
+        fleet.retain(|r| r.name == "web-app");
+        fleet[0].worktrees.retain(|w| w.name == "empty-cart");
+
+        let live = live_view(&fleet, &[], &Board::default(), None, Some(home.path()), NOW);
+        let overview = crate::overview_with_sessions(&fleet, None, Some(home.path()), NOW);
+        let guide = worktree_guide(&live.overview);
+        assert_eq!(guide, worktree_guide(&overview));
+        assert_eq!(guide.kind, cohors_core::OptionKind::HandBack, "{guide:?}");
+        // The same payload without the conversation says what the engine says
+        // without one: the work is saved, not handed back.
+        let bare = live_view(&fleet, &[], &Board::default(), None, None, NOW);
+        assert_eq!(
+            worktree_guide(&bare.overview).kind,
+            cohors_core::OptionKind::Save
+        );
     }
 
     #[test]

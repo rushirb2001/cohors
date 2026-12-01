@@ -115,7 +115,7 @@ switch (command) {
     print(Object.assign(fixture("show"), { id: repo.id, name: repo.name, path: repo.path }));
     break;
   }
-  case "fetch": case "pull": case "push": case "commit": case "stash": case "run":
+  case "fetch": case "pull": case "push": case "commit": case "stash": case "remove-worktree": case "run":
     print(`\n  cohors (fixtures)\n  ${command} ${rest.join(" ")}\n\n  This stand-in does not touch any repository.\n\n`);
     break;
   default:

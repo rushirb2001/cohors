@@ -123,6 +123,8 @@ fn main() -> anyhow::Result<()> {
                 | Command::Push { .. }
                 | Command::Commit { .. }
                 | Command::Stash { .. }
+                | Command::RemoveWorktree { .. }
+                | Command::Options { .. }
                 | Command::Run { .. }
                 | Command::Launchpad { .. }
                 | Command::Next { .. }
@@ -213,6 +215,22 @@ fn main() -> anyhow::Result<()> {
             a.json,
             a.yes,
         ),
+        Some(Command::RemoveWorktree {
+            action: a,
+            names,
+            just_saved,
+        }) => commands::run_action(
+            &cli,
+            commands::CliAction::RemoveWorktree(cohors_actions::RemoveOptions {
+                just_saved: *just_saved,
+            }),
+            a.select.as_deref(),
+            &names.repos,
+            a.dry_run,
+            a.json,
+            a.yes,
+        ),
+        Some(Command::Options { target, json }) => commands::options::run(&cli, target, *json),
         Some(Command::Run {
             action,
             command,

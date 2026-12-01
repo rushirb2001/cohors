@@ -79,6 +79,10 @@ pub(crate) fn overlay_hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("y", "copy"),
             ("Esc", "close"),
         ],
+        // `↑/↓ scroll` only when the list is taller than the dialog can be.
+        Mode::Confirm if app.confirm_max.get() > 0 => {
+            vec![("↑/↓", "scroll"), ("y", "confirm"), ("N / Esc", "cancel")]
+        }
         Mode::Confirm => vec![("y", "confirm"), ("N / Esc", "cancel")],
         Mode::Detail => vec![("↑/↓", "scroll"), ("g/G", "top / bottom"), ("Esc", "close")],
         Mode::OpenWith => vec![

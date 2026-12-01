@@ -1,0 +1,244 @@
+//! `cohors options <repo>[/<worktree>]` — what can be done with one checkout,
+//! best first, each with the command that does it.
+//!
+//! The list is not decided here. `cohors_core::options` decides it, the fleet
+//! facade gathers what it needs ([`cohors_fleet::options_report`]), and the MCP
+//! `options` tool returns the same record, so a person at a terminal and an
+//! agent are told the same thing. This module only lays it out: a report for
+//! a person, and (piped, or with `--json`) the record itself.
+
+use anyhow::Result;
+use cohors_core::OptionsReport;
+use cohors_core::options::TargetError;
+
+use super::{
+    ExitCode, bold, brand, dim, masthead, now_secs, reads, report_on_a_pipe, wants_color,
+    wants_report, wrap,
+};
+use crate::cli::Cli;
+use crate::ui::text::safe;
+
+/// Where an option's text starts: under its label, past the number.
+const INDENT: usize = 5;
+
+pub fn run(cli: &Cli, target: &str, json: bool) -> Result<()> {
+    let human = wants_report(json);
+    let color = wants_color(human);
+    let scanner = crate::scan::from_cli(cli)?;
+    let snapshots = scanner.scan();
+    let home = cohors_config::paths::home_dir().ok();
+    let found = cohors_fleet::options_report(
+        &snapshots,
+        target,
+        home.as_deref().map(|h| h.as_std_path()),
+        now_secs(),
+    );
+    let report = match found {
+        Ok(report) => report,
+        Err(TargetError::NoWorktree { .. } | TargetError::Ambiguous(_) | TargetError::NoRepo)
+            if matches!(
+                cohors_core::find_target(&snapshots, target),
+                Err(TargetError::NoRepo | TargetError::Ambiguous(_))
+            ) =>
+        {
+            // The usual explanation: close names, or the repos that fit.
+            reads::resolve_or_explain(&snapshots, target, &scanner.roots())?;
+            eprintln!("cohors: no repository matches `{}`", safe(target));
+            return Err(ExitCode(1).into());
+        }
+        Err(err) => {
+            // A worktree the repository does not have: say which it has.
+            eprintln!("cohors: {}", safe(&err.to_string()));
+            return Err(ExitCode(2).into());
+        }
+    };
+    if !human {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    // A page has a width to fit; a program reading `--report` on a pipe has
+    // none and gets each line whole.
+    let width = (!report_on_a_pipe()).then(|| super::look::get().width.max(40));
+    print!("{}", render(&report, width, color));
+    Ok(())
+}
+
+/// `text` as lines of an option's text column, broken between words to fit
+/// `width` (`None`: whole).
+fn lines(text: &str, width: Option<usize>) -> Vec<String> {
+    let text = safe(text);
+    match width.map(|w| w.saturating_sub(INDENT + 1)) {
+        Some(room) if text.chars().count() > room => wrap(&text, room),
+        _ => vec![text],
+    }
+}
+
+/// The report: a heading naming the checkout and what it holds, then each
+/// option numbered, the recommended one first and marked, with why, its steps
+/// and its command. The command is never broken, so it always pastes.
+pub fn render(report: &OptionsReport, width: Option<usize>, color: bool) -> String {
+    let who = report
+        .maker
+        .map(|m| format!("made by {}, ", m.label()))
+        .unwrap_or_default();
+    let mut out = masthead(
+        &format!("options: {}", safe(&report.target)),
+        &format!("{who}{}", safe(&report.state)),
+        color,
+    );
+    if report.options.is_empty() {
+        out.push_str(&format!(
+            "  {}\n",
+            dim(
+                color,
+                "this repository has no folder on this machine, so there is nothing to do with it"
+            )
+        ));
+        return out;
+    }
+    let pad = " ".repeat(INDENT);
+    for (i, option) in report.options.iter().enumerate() {
+        let mark = if option.recommended {
+            format!("  {}", brand(color, "recommended"))
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "  {}  {}{mark}\n",
+            bold(color, &format!("{:>2}", i + 1)),
+            bold(color, &safe(&option.label)),
+        ));
+        for line in lines(&option.why, width) {
+            out.push_str(&format!("{pad}{}\n", dim(color, &line)));
+        }
+        for (n, step) in option.steps.iter().enumerate() {
+            let text = format!("{}. {}: {}", n + 1, step.verb, step.touches);
+            for line in lines(&text, width) {
+                out.push_str(&format!("{pad}{}\n", dim(color, &line)));
+            }
+        }
+        // What it can change, so nothing is a surprise.
+        let mut flags = Vec::new();
+        if option.writes {
+            flags.push("changes the repository");
+        }
+        if option.touches_remote {
+            flags.push("talks to the remote");
+        }
+        if option.removes_files {
+            flags.push("deletes a folder");
+        }
+        if !flags.is_empty() {
+            for line in lines(&flags.join(", "), width) {
+                out.push_str(&format!("{pad}{}\n", dim(color, &line)));
+            }
+        }
+        out.push_str(&format!(
+            "{pad}{}\n\n",
+            brand(color, &safe(&option.command))
+        ));
+    }
+    out.push_str(&super::key_bar(
+        &[
+            ("run a command", "to do it"),
+            ("--json", "for scripts and agents"),
+        ],
+        color,
+    ));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_700_000_000;
+
+    fn report_for(key: &str) -> OptionsReport {
+        let fleet = cohors_core::demo::fleet(NOW);
+        cohors_fleet::options_report(&fleet, key, None, NOW).unwrap()
+    }
+
+    /// The demo's worktrees hold work: the report says whose it is, what it
+    /// holds, and lists the options best first with a command each.
+    #[test]
+    fn the_report_names_the_work_and_lists_the_options_best_first() {
+        let r = report_for("web-app/empty-cart");
+        let text = render(&r, None, false);
+        assert!(text.contains("options: web-app/empty-cart"), "{text}");
+        assert!(text.contains("made by Claude"), "{text}");
+        assert!(text.contains("uncommitted files"), "{text}");
+        // The first option is the recommended one, and says so once.
+        let first = text.find(" 1  ").expect("a first option");
+        let mark = text.find("recommended").expect("a recommendation");
+        assert!(
+            mark > first && text.matches("recommended").count() == 1,
+            "{text}"
+        );
+        // Every option carries its exact command, unbroken.
+        for option in &r.options {
+            assert!(text.contains(&option.command), "{}: {text}", option.label);
+        }
+        // What a step touches is visible before anything runs.
+        assert!(text.contains("1. "), "{text}");
+    }
+
+    #[test]
+    fn what_an_option_can_change_is_said() {
+        let r = report_for("web-app/cart-drawer");
+        let text = render(&r, None, false);
+        assert!(text.contains("talks to the remote"), "{text}");
+        assert!(text.contains("changes the repository"), "{text}");
+    }
+
+    /// The CLI's JSON is the record the MCP tool returns, and its option list
+    /// is exactly the core function's, for every checkout of the demo fleet.
+    #[test]
+    fn the_json_carries_exactly_the_core_functions_list_for_every_checkout() {
+        let fleet = cohors_core::demo::fleet(NOW);
+        let mut seen = 0;
+        for repo in &fleet {
+            let keys = std::iter::once(repo.name.clone()).chain(
+                repo.worktrees
+                    .iter()
+                    .map(|w| format!("{}/{}", repo.name, w.name)),
+            );
+            for key in keys {
+                let report = cohors_fleet::options_report(&fleet, &key, None, NOW).unwrap();
+                let value = serde_json::to_value(&report).unwrap();
+                let target = cohors_core::find_target(&fleet, &key).unwrap();
+                let want = serde_json::to_value(cohors_core::options::options(&target, None, NOW))
+                    .unwrap();
+                assert_eq!(value["options"], want, "{key}: the CLI drifted from core");
+                seen += 1;
+            }
+        }
+        assert!(seen > fleet.len(), "the demo's worktrees are checked too");
+    }
+
+    #[test]
+    fn a_checkout_with_no_folder_says_so() {
+        let mut fleet = cohors_core::demo::fleet(NOW);
+        fleet[0].path = None;
+        let name = fleet[0].name.clone();
+        let r = cohors_fleet::options_report(&fleet, &name, None, NOW).unwrap();
+        assert!(r.options.is_empty());
+        assert!(render(&r, None, false).contains("no folder on this machine"));
+    }
+
+    #[test]
+    fn long_text_is_wrapped_but_the_command_is_not() {
+        let r = report_for("web-app/empty-cart");
+        let text = render(&r, Some(48), false);
+        for option in &r.options {
+            assert!(text.contains(&option.command), "{}", option.label);
+        }
+        // The text under each option fits the page; only a command may not.
+        assert!(
+            text.lines()
+                .filter(|l| l.starts_with("     ") && !l.contains("cohors "))
+                .all(|l| l.chars().count() <= 48),
+            "{text}"
+        );
+    }
+}

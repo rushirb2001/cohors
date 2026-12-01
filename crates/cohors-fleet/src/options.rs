@@ -1,0 +1,189 @@
+//! The read path behind "what can I do with this checkout?".
+//!
+//! `cohors_core::options` decides; this module only gathers what it decides
+//! from: the one repository's snapshot and, when the user's home folder is
+//! known, the agent conversations that ran in it. The CLI (`cohors options`)
+//! and the MCP `options` tool both call [`options_report`], so a person and
+//! an agent get one and the same list.
+
+use std::path::Path;
+
+use cohors_core::RepoSnapshot;
+use cohors_core::options::{OptionsReport, TargetError, find_target, report};
+use cohors_core::suggest::AgentSession;
+
+/// The agent conversations that ran in `repo` (its folder or a worktree of
+/// it), newest first. Only this repository is searched, so asking about one
+/// checkout never reads every agent transcript on the machine.
+pub fn sessions_of(repo: &RepoSnapshot, home: Option<&Path>, now: i64) -> Vec<AgentSession> {
+    home.map(|home| crate::agent_sessions(std::slice::from_ref(repo), home, now))
+        .unwrap_or_default()
+}
+
+/// Whether any repository holds work in a linked worktree, which is when the
+/// agent conversations are worth reading at all.
+fn any_worktree_work(snapshots: &[RepoSnapshot]) -> bool {
+    snapshots
+        .iter()
+        .any(|s| s.worktrees.iter().any(|w| !w.missing && w.holds_work()))
+}
+
+/// The conversations the overview's guidance needs: those of the whole fleet,
+/// but only read when some worktree holds work for them to be about.
+pub fn sessions_for_guidance(
+    snapshots: &[RepoSnapshot],
+    home: Option<&Path>,
+    now: i64,
+) -> Vec<AgentSession> {
+    match home {
+        Some(home) if any_worktree_work(snapshots) => crate::agent_sessions(snapshots, home, now),
+        _ => Vec::new(),
+    }
+}
+
+/// The options for the checkout `key` names (`api`, `api/agent-a`, or a
+/// worktree's folder), with everything a surface shows about it. `home` is
+/// where the agents keep their sessions; `None` means none are known.
+pub fn options_report(
+    snapshots: &[RepoSnapshot],
+    key: &str,
+    home: Option<&Path>,
+    now: i64,
+) -> Result<OptionsReport, TargetError> {
+    let target = find_target(snapshots, key)?;
+    // Only this repository is searched: its main row, and, when its worktrees
+    // are rows of the fleet (a lone repository's, or ones kept beside it),
+    // those rows too, so a conversation that ran in one is found.
+    let rows: Vec<RepoSnapshot> = snapshots
+        .iter()
+        .filter(|s| s.main_checkout() == target.repo.main_checkout())
+        .cloned()
+        .collect();
+    let sessions = home
+        .map(|home| crate::agent_sessions(&rows, home, now))
+        .unwrap_or_default();
+    Ok(report(&target, &sessions, now))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use cohors_core::OptionKind;
+
+    pub(crate) const NOW: i64 = 1_700_000_000;
+    /// A session id as a runner writes one (anything else is skipped).
+    pub(crate) const ID: &str = "aaaa1111-2222-4333-8444-555566667777";
+
+    #[test]
+    fn the_report_is_the_core_functions_answer_for_the_named_checkout() {
+        let fleet = cohors_core::demo::fleet(NOW);
+        let web = fleet.iter().find(|r| r.name == "web-app").unwrap();
+        for wt in &web.worktrees {
+            let key = format!("web-app/{}", wt.name);
+            let got = options_report(&fleet, &key, None, NOW).unwrap();
+            let target = find_target(&fleet, &key).unwrap();
+            assert_eq!(
+                got.options,
+                cohors_core::options::options(&target, None, NOW)
+            );
+            assert_eq!(got.target, key);
+            assert!(got.options[0].recommended);
+        }
+        // The repository itself is a target too.
+        let got = options_report(&fleet, "web-app", None, NOW).unwrap();
+        assert_eq!(got.worktree, None);
+        assert_eq!(got.maker, None);
+    }
+
+    #[test]
+    fn a_name_that_fits_nothing_says_so() {
+        let fleet = cohors_core::demo::fleet(NOW);
+        assert_eq!(
+            options_report(&fleet, "no-such-repo", None, NOW).unwrap_err(),
+            TargetError::NoRepo
+        );
+        assert!(matches!(
+            options_report(&fleet, "web-app/nope", None, NOW).unwrap_err(),
+            TargetError::NoWorktree { .. }
+        ));
+    }
+
+    /// The demo fleet with a Claude Code session recorded under `home`, in the
+    /// folder of `web-app`'s `empty-cart` worktree (quiet for two hours, its
+    /// conversation last active an hour ago). The folder is kept alive by the
+    /// returned guard.
+    pub(crate) fn fleet_with_a_session(
+        home: &std::path::Path,
+    ) -> (Vec<RepoSnapshot>, tempfile::TempDir) {
+        let mut fleet = cohors_core::demo::fleet(NOW);
+        let web = fleet.iter_mut().find(|r| r.name == "web-app").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let wt_path = root.join(".claude/worktrees/empty-cart");
+        std::fs::create_dir_all(&wt_path).unwrap();
+        let wt_path = camino::Utf8PathBuf::from_path_buf(wt_path).unwrap();
+        web.path = Some(camino::Utf8PathBuf::from_path_buf(root).unwrap());
+        // Put the worktree where the session ran, long enough ago to be quiet.
+        let wt = web
+            .worktrees
+            .iter_mut()
+            .find(|w| w.name == "empty-cart")
+            .unwrap();
+        wt.path = wt_path.clone();
+        wt.touched = Some(NOW - 7200);
+        let folder = cohors_launchpad::sessions::claude_folder(wt_path.as_std_path());
+        let projects = home.join(".claude/projects").join(folder);
+        std::fs::create_dir_all(&projects).unwrap();
+        let line = serde_json::json!({
+            "type": "user", "cwd": wt_path.as_str(),
+            "message": { "content": "finish the empty cart" }
+        });
+        std::fs::write(projects.join(format!("{ID}.jsonl")), format!("{line}\n")).unwrap();
+        // The file's own modification time is "when it was last active".
+        let file = std::fs::File::options()
+            .write(true)
+            .open(projects.join(format!("{ID}.jsonl")))
+            .unwrap();
+        file.set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs((NOW - 3600) as u64),
+        )
+        .unwrap();
+        (fleet, dir)
+    }
+
+    #[test]
+    fn a_conversation_that_ran_in_a_worktree_is_found_and_handed_back_to() {
+        let home = tempfile::tempdir().unwrap();
+        let (fleet, _folder) = fleet_with_a_session(home.path());
+        let got = options_report(&fleet, "web-app/empty-cart", Some(home.path()), NOW).unwrap();
+        assert_eq!(got.session.as_ref().map(|s| s.id.as_str()), Some(ID));
+        assert_eq!(got.maker, Some(cohors_core::Maker::Claude));
+        assert_eq!(got.options[0].kind, OptionKind::HandBack);
+        assert!(got.options[0].command.contains(&format!("--resume {ID}")));
+    }
+
+    /// The same, when the worktree is a row of the fleet in its own right (a
+    /// lone repository's worktrees are) and its repository's own list holds
+    /// none: the conversation is still found and handed back to.
+    #[test]
+    fn a_conversation_in_a_worktree_that_is_only_a_row_is_found_too() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut fleet, _folder) = fleet_with_a_session(home.path());
+        let row = find_target(&fleet, "web-app/empty-cart").unwrap().as_row();
+        let web = fleet.iter_mut().find(|r| r.name == "web-app").unwrap();
+        web.worktrees.retain(|w| w.name != "empty-cart");
+        fleet.push(row);
+
+        let got = options_report(&fleet, "web-app/empty-cart", Some(home.path()), NOW).unwrap();
+        assert_eq!(got.target, "web-app/empty-cart");
+        assert_eq!(got.session.as_ref().map(|s| s.id.as_str()), Some(ID));
+        assert_eq!(got.maker, Some(cohors_core::Maker::Claude));
+        assert_eq!(got.options[0].kind, OptionKind::HandBack);
+        // The row's facts decide the rest: it holds work and is quiet, so it is
+        // saved or handed back, never "no linked worktrees".
+        assert!(got.options.iter().all(|o| o.kind != OptionKind::Wait));
+        // Asking by the repository's name still finds the main checkout.
+        let main = options_report(&fleet, "web-app", Some(home.path()), NOW).unwrap();
+        assert_eq!(main.worktree, None);
+    }
+}

@@ -12,7 +12,7 @@ use std::process::Command;
 use camino::Utf8Path;
 
 pub use cohors_actions::{
-    commit_repo, fetch, pull_ff, push_branch, push_repo, run_command, stash_push,
+    commit_row, fetch, pull_row, push_branch, push_row, run_command, stash_row,
 };
 
 /// Reveal the repo in the OS file manager (spawned detached).

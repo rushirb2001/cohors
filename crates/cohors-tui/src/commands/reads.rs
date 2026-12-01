@@ -172,7 +172,14 @@ pub(super) fn resolve_or_explain<'a>(
 pub fn path(cli: &Cli, key: &str) -> Result<()> {
     let scanner = crate::scan::from_cli(cli)?;
     let snapshots = scanner.scan();
-    let snap = resolve_or_explain(&snapshots, key, &scanner.roots())?;
+    // One worktree (`api/agent-a`) has a folder of its own to name.
+    let snap = match cohors_core::find_target(&snapshots, key) {
+        Ok(target) if target.worktree.is_some() => {
+            let row = target.as_row();
+            return print_path(row.path.as_deref());
+        }
+        _ => resolve_or_explain(&snapshots, key, &scanner.roots())?,
+    };
     let Some(path) = &snap.path else {
         eprintln!(
             "cohors: repository `{}` has no local path",
@@ -180,8 +187,16 @@ pub fn path(cli: &Cli, key: &str) -> Result<()> {
         );
         return Err(ExitCode(1).into());
     };
-    // Captured by `$(…)` the path must be exactly the one on disk; shown at a
-    // terminal it is text from the disk, so it is made safe first.
+    print_path(Some(path))
+}
+
+/// Print a folder: exactly as it is on disk when captured by `$(…)`, made
+/// safe when shown at a terminal (it is text from the disk).
+fn print_path(path: Option<&camino::Utf8Path>) -> Result<()> {
+    let Some(path) = path else {
+        eprintln!("cohors: that checkout has no local path");
+        return Err(ExitCode(1).into());
+    };
     if std::io::stdout().is_terminal() {
         println!("{}", safe(path.as_str()));
     } else {

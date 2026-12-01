@@ -348,6 +348,33 @@ pub enum Command {
         #[command(flatten)]
         names: RepoNames,
     },
+    /// Remove linked worktrees that hold nothing unsaved (git worktree remove).
+    ///
+    /// For each repo (or the one worktree you name, `repo/worktree`) it removes
+    /// a linked worktree only when nothing in it is lost: it is clean, every
+    /// commit in it is on a remote, it is not locked and no agent is writing
+    /// in it. Every other worktree is left alone with the reason. Never
+    /// forced; a removed worktree's branch stays. `cohors options` says when
+    /// this is the thing to do.
+    #[command(
+        name = "remove-worktree",
+        visible_alias = "remove_worktree",
+        after_help = "Examples:\n  cohors remove-worktree api/agent-a      one worktree\n  cohors remove-worktree api -n           preview what would go, and what is left\n  cohors remove-worktree -s worktree-work every repo whose worktrees hold work (only the safe ones go)"
+    )]
+    #[command(display_order = 16)]
+    RemoveWorktree {
+        #[command(flatten)]
+        action: ActionArgs,
+        #[command(flatten)]
+        names: RepoNames,
+        /// The newest commit in the worktree is one you have just made: skip
+        /// the check that holds back a worktree whose last commit is under ten
+        /// minutes old, and nothing else. `cohors options` puts it on the last
+        /// step of its "save and remove" chain; a worktree that is dirty,
+        /// locked, unpushed or being written to is still left alone.
+        #[arg(long)]
+        just_saved: bool,
+    },
     /// Run a shell command in each selected repo (the fleet codemod/test primitive).
     #[command(
         after_help = "Examples:\n  cohors run -s dirty -- cargo test      no quoting needed after --\n  cohors run \"npm test\" -s name:web-*     one quoted command\n  cohors run -s all --json -- git status -s   per-repo output as JSON"
@@ -559,6 +586,28 @@ pub enum Command {
         /// The repo: a name, alias, id, path, unique prefix or glob.
         #[arg(value_name = "REPO")]
         repo: String,
+        /// Print JSON instead of the human report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// What can be done with one checkout, best first (no TUI).
+    ///
+    /// For a repo or one of its worktrees: hand the work back to the agent
+    /// that made it, save it (commit and push), push, stash, remove the
+    /// worktree when nothing in it is lost, open it, or wait. The recommended
+    /// option is listed first and every option carries the exact command that
+    /// does it. One function decides the list, and the dashboard, `overview`,
+    /// `next` and the MCP `options` tool all say the same. Changes nothing.
+    /// Piped or with `--json` it prints what the MCP `options` tool returns.
+    #[command(
+        after_help = "Examples:\n  cohors options api/agent-a        what to do with one worktree\n  cohors options api                the repo's main checkout\n  cohors options api/agent-a --json the same list, for scripts and agents"
+    )]
+    #[command(display_order = 5)]
+    Options {
+        /// The checkout: a repo, or `repo/worktree` (the worktree by name,
+        /// folder name or branch).
+        #[arg(value_name = "REPO[/WORKTREE]")]
+        target: String,
         /// Print JSON instead of the human report.
         #[arg(long)]
         json: bool,

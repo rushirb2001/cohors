@@ -160,6 +160,12 @@ pub struct NextAction {
     pub verb: Option<String>,
     /// The ids of the repositories this applies to.
     pub repos: Vec<String>,
+    /// For work waiting in worktrees: the recommended option of the worktree
+    /// that most needs looking at, from the options engine
+    /// ([`crate::options`]), so this step says what `cohors options` says. Its
+    /// label is this step's `label`. `None` for every other step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<crate::options::Guide>,
 }
 
 /// The single most useful thing to do with one repository.
@@ -333,10 +339,28 @@ impl<'a> Bucket<'a> {
 /// `entries` are the launchpad entries for those repositories (matched by id);
 /// pass an empty slice when the launchpad was not read. `board` is the focus
 /// board. Nothing here touches the disk or the clock.
+///
+/// No agent sessions are known, so a step about work in worktrees is guided
+/// as if none of it has an agent to hand it back to; see
+/// [`overview_with_sessions`].
 pub fn overview(
     repos: &[RepoSnapshot],
     entries: &[LaunchpadEntry],
     board: &Board,
+    now: i64,
+) -> Overview {
+    overview_with_sessions(repos, entries, board, &[], now)
+}
+
+/// [`overview`] with the agent conversations found on this machine, so the
+/// guidance for work sitting in worktrees is the same the options engine gives
+/// for them (a worktree an agent can be handed back is guided differently
+/// from one it cannot).
+pub fn overview_with_sessions(
+    repos: &[RepoSnapshot],
+    entries: &[LaunchpadEntry],
+    board: &Board,
+    sessions: &[crate::suggest::AgentSession],
     now: i64,
 ) -> Overview {
     let entry_of = |id: &str| entries.iter().find(|e| e.id == id);
@@ -607,6 +631,7 @@ pub fn overview(
                 label,
                 verb: Option::<&str>::map(verb, str::to_string),
                 repos: bucket.ids,
+                guide: None,
             });
         };
     if !unreadable.is_empty() {
@@ -863,6 +888,15 @@ pub fn overview(
                 names: Vec::new(),
             },
         );
+    }
+    // What to do about work in worktrees is not this module's to say: the
+    // options engine reads the worktree that holds the most and says. Its
+    // recommendation becomes the step's button and command on every surface.
+    if let Some(step) = actions.iter_mut().find(|a| a.kind == ActionKind::Worktrees)
+        && let Some(guide) = crate::options::guide(repos, sessions, now)
+    {
+        step.label = guide.label.clone();
+        step.guide = Some(guide);
     }
     actions.sort_by_key(|a| std::cmp::Reverse(a.severity));
     // Commits in worktrees are not backed up either. Added only now, because
@@ -1270,5 +1304,88 @@ mod tests {
             .find(|x| x.kind == ActionKind::Push)
             .expect("a push step");
         assert_eq!(push.title, "Push 2 commits from 1 repository");
+    }
+
+    /// A repository `a` on a remote, with one of an agent's worktrees holding
+    /// three uncommitted files that last changed two hours ago.
+    fn with_an_agents_work() -> (RepoSnapshot, crate::suggest::AgentSession) {
+        let mut a = clean("a");
+        a.remote_url = Some("git@github.com:acme/a.git".to_string());
+        a.upstream = Some(Upstream {
+            name: "origin/main".to_string(),
+            ahead: 0,
+            behind: 0,
+        });
+        let mut wt = linked("agent-a", 0, 3, 2 * 3600);
+        wt.touched = Some(NOW - 2 * 3600);
+        let session = crate::suggest::AgentSession {
+            runner: "claude-code".to_string(),
+            id: "sess-1".to_string(),
+            repo: a.id.0.clone(),
+            cwd: wt.path.to_string(),
+            branch: None,
+            title: "cart".to_string(),
+            last_active: NOW - 3 * 3600,
+        };
+        a.worktrees = vec![wt];
+        (a, session)
+    }
+
+    #[test]
+    fn the_worktrees_step_takes_its_guidance_from_the_options_engine() {
+        let (a, session) = with_an_agents_work();
+        let step_of = |o: &Overview| {
+            o.actions
+                .iter()
+                .find(|x| x.kind == ActionKind::Worktrees)
+                .cloned()
+                .expect("a worktrees step")
+        };
+
+        // No conversation known: the work is saved as it is.
+        let o = overview(std::slice::from_ref(&a), &[], &Board::default(), NOW);
+        let step = step_of(&o);
+        let guide = step.guide.clone().expect("a guide");
+        assert_eq!(guide.kind, crate::options::OptionKind::Save);
+        assert_eq!(step.label, guide.label);
+        assert_eq!(
+            guide.command,
+            "cohors commit -m '<message>' a/agent-a && cohors push a/agent-a"
+        );
+
+        // The conversation known: the work is handed back, with the button
+        // and the command to match, and they are the options engine's own.
+        let sessions = std::slice::from_ref(&session);
+        let o = overview_with_sessions(
+            std::slice::from_ref(&a),
+            &[],
+            &Board::default(),
+            sessions,
+            NOW,
+        );
+        let step = step_of(&o);
+        let guide = step.guide.clone().expect("a guide");
+        assert_eq!(guide.kind, crate::options::OptionKind::HandBack);
+        assert_eq!(step.label, "Hand back to Claude");
+        let fleet = [a];
+        let target = crate::options::find_target(&fleet, "a/agent-a").unwrap();
+        let recommended = &crate::options::options(&target, Some(&session), NOW)[0];
+        assert_eq!(
+            (&guide.label, &guide.command, &guide.args),
+            (&recommended.label, &recommended.command, &recommended.args)
+        );
+        // The step is still about worktrees, and still no verb of its own.
+        assert_eq!(step.verb, None);
+
+        // Every other step has no guide.
+        assert!(
+            o.actions
+                .iter()
+                .filter(|x| x.kind != ActionKind::Worktrees)
+                .all(|x| x.guide.is_none())
+        );
+        // And a guide survives a round trip through JSON.
+        let again: Overview = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
+        assert_eq!(again, o);
     }
 }

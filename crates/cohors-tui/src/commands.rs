@@ -6,6 +6,7 @@ pub mod hook;
 pub mod launchpad;
 pub mod look;
 pub mod next;
+pub mod options;
 pub mod pick;
 pub mod reads;
 pub mod watch;
@@ -532,10 +533,21 @@ pub fn scan(cli: &Cli, select: Option<&str>, json: bool, deep: bool) -> Result<(
         return Ok(());
     }
     let matched = select.map(|q| (q, scanned));
+    // With the agents' conversations, so the "do next" step about work in
+    // worktrees is the recommendation `cohors options` and `cohors overview`
+    // give for them, not a second opinion. (Read only for the report: the JSON
+    // above is the snapshots, which carry no guidance.)
+    let user_home = cohors_config::paths::home_dir().ok();
+    let sessions = cohors_fleet::sessions_for_guidance(
+        &snapshots,
+        user_home.as_deref().map(|h| h.as_std_path()),
+        now_secs(),
+    );
     print!(
         "{}",
         scan_report(
             &snapshots,
+            &sessions,
             &roots,
             took,
             now_secs(),
@@ -872,27 +884,13 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The shortest command that starts a "Do next" step: the verb that carries it
-/// out when there is one, otherwise the listing to look at first.
-fn action_command(action: &cohors_core::NextAction) -> &'static str {
-    use cohors_core::ActionKind as K;
-    match action.kind {
-        K::Unreadable => "cohors scan --select error",
-        K::Resolve => "cohors scan --select conflicted",
-        // Diverged branches are left out: a plain push would be rejected.
-        K::Push => "cohors push --select 'ahead,!diverged'",
-        K::Reconcile => "cohors scan --select diverged",
-        K::Publish => "cohors push --select unpublished",
-        K::ReviewStash => "cohors scan --select stash",
-        // Diverged branches are left out: a fast-forward pull cannot apply.
-        K::Pull => "cohors pull --select 'behind,!diverged'",
-        K::Commit => "cohors scan --select dirty",
-        K::Fetch => "cohors fetch --select stale-fetch",
-        K::StartTask => "cohors launchpad",
-        // Push reaches the worktrees themselves; their uncommitted files are
-        // committed with `cohors commit`, which needs a message.
-        K::Worktrees => "cohors push --select worktree-work",
-    }
+/// The command that starts a "Do next" step. One definition for every surface
+/// ([`cohors_core::suggest::step_command`]): the verb that carries the step
+/// out, or the listing to look at first, and for work in worktrees the options
+/// engine's recommendation, so `cohors overview`, `cohors next` and the
+/// dashboard cannot disagree about what to do.
+fn action_command(action: &cohors_core::NextAction) -> String {
+    cohors_core::suggest::step_command(action)
 }
 
 /// A key bar in the dashboard's grammar: `enter  open the dashboard    q  quit`.
@@ -1032,8 +1030,10 @@ fn scan_row(line: &cohors_core::RepoLine, w: RowWidths, now: i64, color: bool) -
 /// `selected` is `Some((query, scanned))` under `--select`: the masthead then
 /// counts what was scanned and what matched, and clean matches are listed by
 /// name (they are what was asked for) instead of collapsing into a count.
+#[allow(clippy::too_many_arguments)] // a renderer: each argument is one input of the report
 fn scan_report(
     snaps: &[cohors_core::RepoSnapshot],
+    sessions: &[cohors_core::suggest::AgentSession],
     roots: &[String],
     took: std::time::Duration,
     now: i64,
@@ -1075,8 +1075,15 @@ fn scan_report(
         return out;
     }
 
-    // The scan needs no launchpad: tasks have their own report.
-    let overview = cohors_core::overview(snaps, &[], &Default::default(), now);
+    // The scan needs no launchpad: tasks have their own report. It does take
+    // the agents' conversations: they decide what a worktree's step says.
+    let overview = cohors_core::overview::overview_with_sessions(
+        snaps,
+        &[],
+        &Default::default(),
+        sessions,
+        now,
+    );
     let risky: Vec<&cohors_core::RepoLine> = overview.at_risk().collect();
     let look: Vec<&cohors_core::RepoLine> = overview
         .repos
@@ -1184,7 +1191,15 @@ pub fn overview(cli: &Cli, select: Option<&str>, json: bool) -> Result<()> {
     let scanner = crate::scan::from_cli(cli)?;
     let snapshots = selected(scanner.scan(), select)?;
     let home = cohors_fleet::launchpad::launchpad_home();
-    let overview = cohors_fleet::overview(&snapshots, home.as_deref(), now_secs());
+    // With the agents' conversations, so the step about work in worktrees is
+    // the recommendation `cohors options` gives for them.
+    let user_home = cohors_config::paths::home_dir().ok();
+    let overview = cohors_fleet::overview_with_sessions(
+        &snapshots,
+        home.as_deref(),
+        user_home.as_deref().map(|h| h.as_std_path()),
+        now_secs(),
+    );
 
     if !human {
         // The roots travel with the model so a consumer can show where it
@@ -1362,7 +1377,7 @@ fn overview_report(
             for line in wrap(&action.why, width.saturating_sub(lead + 1)) {
                 out.push_str(&format!("{pad}{}\n", dim(color, &line)));
             }
-            out.push_str(&format!("{pad}{}\n", sgr(color, "36", how)));
+            out.push_str(&format!("{pad}{}\n", sgr(color, "36", &how)));
         }
     }
     out.push('\n');
@@ -1475,6 +1490,10 @@ pub enum CliAction {
     /// options say how to stage and whether secrets may go in.
     Commit(Option<String>, cohors_actions::CommitOptions),
     Stash,
+    /// `git worktree remove` for each linked worktree of the repos that holds
+    /// nothing which is not already on a remote. The options say whether the
+    /// newest commit is one this very chain has just made (`--just-saved`).
+    RemoveWorktree(cohors_actions::RemoveOptions),
 }
 
 impl CliAction {
@@ -1486,6 +1505,16 @@ impl CliAction {
             CliAction::Push => "push",
             CliAction::Commit(..) => "commit",
             CliAction::Stash => "stash",
+            CliAction::RemoveWorktree(..) => "remove-worktree",
+        }
+    }
+
+    /// The question a confirmation asks about `n` repositories.
+    fn question(&self, n: usize) -> String {
+        let repos = format!("{n} repositor{}", if n == 1 { "y" } else { "ies" });
+        match self {
+            CliAction::RemoveWorktree(..) => format!("Remove the worktrees listed in {repos}?"),
+            other => format!("{} {repos}?", capitalize(other.verb())),
         }
     }
 
@@ -1497,6 +1526,7 @@ impl CliAction {
             CliAction::Push => "pushing",
             CliAction::Commit(..) => "committing",
             CliAction::Stash => "stashing",
+            CliAction::RemoveWorktree(..) => "removing worktrees",
         }
     }
 
@@ -1539,8 +1569,35 @@ impl CliAction {
                 "git stash push across the repos you pick",
                 "shelves your changes, nothing is thrown away",
             ),
+            CliAction::RemoveWorktree(..) => (
+                "git worktree remove for each worktree of the repos you pick",
+                "only one with nothing unsaved; never forced, and its branch stays",
+            ),
         }
     }
+}
+
+/// The line that ends a bulk action: how many repositories it did something
+/// for, how many it left alone on purpose and how many failed. Work a guard
+/// left alone is never counted as done: when nothing at all was done, it says
+/// so instead of "0 of 3 ok".
+fn summary_line(n: usize, ok: usize, skipped: usize, failed: usize) -> String {
+    let all = if n == 1 {
+        "the repository".to_string()
+    } else {
+        format!("all {n} repositories")
+    };
+    if ok == 0 && failed == 0 && skipped > 0 {
+        return format!("nothing done: {all} left alone ({skipped} skipped)");
+    }
+    let mut tail = format!("{ok} of {n} ok");
+    if skipped > 0 {
+        tail.push_str(&format!(", {skipped} skipped"));
+    }
+    if failed > 0 {
+        tail.push_str(&format!(", {failed} failed"));
+    }
+    tail
 }
 
 /// A guide row: `▸ command   what it does`, the launch screen's item grammar.
@@ -1562,14 +1619,22 @@ pub const COMMAND_GROUPS: &[(&str, &str, &[&str])] = &[
         "See what needs you",
         "reports and reads; nothing changes",
         &[
-            "overview", "next", "show", "changes", "prs", "standup", "search", "path", "scan",
-            "discover", "watch",
+            "overview", "next", "options", "show", "changes", "prs", "standup", "search", "path",
+            "scan", "discover", "watch",
         ],
     ),
     (
         "Change your repositories",
         "each lists the repositories and asks before it acts",
-        &["fetch", "pull", "push", "commit", "stash", "run"],
+        &[
+            "fetch",
+            "pull",
+            "push",
+            "commit",
+            "stash",
+            "remove-worktree",
+            "run",
+        ],
     ),
     (
         "Agents and the launchpad",
@@ -1897,21 +1962,57 @@ pub fn run_action(
 
     let scanner = crate::scan::from_cli(cli)?;
     let snapshots = scanner.scan();
-    let targets: Vec<&cohors_core::RepoSnapshot> = if repos.is_empty() {
+    // Owned rows, because naming one worktree (`api/agent-a`) makes a row of
+    // that worktree alone, which every verb then acts on and nothing else.
+    let rows: Vec<cohors_core::RepoSnapshot> = if repos.is_empty() {
         action_targets(&snapshots, select.unwrap_or_default())?
+            .into_iter()
+            .cloned()
+            .collect()
     } else {
         // Repos named directly: each must name exactly one (a typo or an
         // ambiguous name stops here, with close names or the candidates).
         let roots = scanner.roots();
-        let mut picked: Vec<&cohors_core::RepoSnapshot> = Vec::new();
+        let mut picked: Vec<cohors_core::RepoSnapshot> = Vec::new();
         for key in repos {
-            let found = reads::resolve_or_explain(&snapshots, key, &roots)?;
-            if !picked.iter().any(|p| p.id == found.id) {
-                picked.push(found);
+            let row = match cohors_core::find_target(&snapshots, key) {
+                Ok(target) if target.worktree.is_some() => target.as_row(),
+                // A worktree the repo does not have: say which it has.
+                Err(err @ cohors_core::TargetError::NoWorktree { .. }) => {
+                    eprintln!("cohors: {}", crate::ui::text::safe(&err.to_string()));
+                    return Err(ExitCode(2).into());
+                }
+                // A repository: the usual lookup, with its own explanations.
+                _ => reads::resolve_or_explain(&snapshots, key, &roots)?.clone(),
+            };
+            // A repository whose worktrees are rows of the fleet (a lone
+            // repository's, or ones kept beside it) lists none of its own, so
+            // removing "its worktrees" means those rows: say so, rather than
+            // finding "no linked worktrees to remove" beside rows that are.
+            if matches!(action, CliAction::RemoveWorktree(..))
+                && row.linked.is_none()
+                && row.worktrees.is_empty()
+            {
+                let kin: Vec<&cohors_core::RepoSnapshot> = snapshots
+                    .iter()
+                    .filter(|s| s.linked.is_some() && s.main_checkout() == row.path.as_deref())
+                    .collect();
+                if !kin.is_empty() {
+                    for kid in kin {
+                        if !picked.iter().any(|p| p.id == kid.id && p.path == kid.path) {
+                            picked.push(kid.clone());
+                        }
+                    }
+                    continue;
+                }
+            }
+            if !picked.iter().any(|p| p.id == row.id && p.path == row.path) {
+                picked.push(row);
             }
         }
         picked
     };
+    let targets: Vec<&cohors_core::RepoSnapshot> = rows.iter().collect();
     if human {
         print!("{}", masthead(&format!("{verb}: {does}"), safety, color));
     }
@@ -1942,7 +2043,7 @@ pub fn run_action(
                         row["secrets"] = serde_json::json!(cohors_actions::secret_paths(&files));
                         row["files"] = serde_json::json!(files);
                     }
-                    let worktrees = cohors_actions::worktree_preview(verb, &s.worktrees, true);
+                    let worktrees = worktree_lines(&action, s, now_secs());
                     if !worktrees.is_empty() {
                         row["worktrees"] = serde_json::json!(worktrees);
                     }
@@ -1978,14 +2079,7 @@ pub fn run_action(
             section(&format!("will {verb}"), &format!("{n} repo{plural}"), color)
         );
         print_targets(&targets, Some(&action), color);
-        if !confirm(
-            &format!(
-                "{} {n} repositor{}?",
-                capitalize(verb),
-                if n == 1 { "y" } else { "ies" }
-            ),
-            color,
-        ) {
+        if !confirm(&action.question(n), color) {
             println!("  {}\n", dim(color, "Nothing done."));
             return Ok(());
         }
@@ -2011,7 +2105,7 @@ pub fn run_action(
     // Skips first (they need no git), then every repo at once on the shared
     // bounded pool the MCP server and the web use (ADR-050), each line printed
     // the moment its repo finishes, so a big fleet shows progress, not a pause.
-    let (tx, rx) = std::sync::mpsc::channel::<(String, String, Result<String, String>)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(String, String, cohors_actions::Outcome)>();
     let mut started = 0usize;
     for s in &targets {
         if guard_worktree && let Some(reason) = cohors_actions::worktree_block(s) {
@@ -2024,55 +2118,79 @@ pub fn run_action(
         }
         let path = s.path.clone().unwrap_or_default();
         let (name, id) = (s.name.clone(), s.id.0.clone());
-        // Push and commit reach the repo's linked worktrees too.
-        let worktrees = s.worktrees.clone();
+        // The row itself, for the actions that act on a row: a repository's
+        // push and commit reach its linked worktrees too, and a row that is
+        // itself a worktree (named `repo/worktree`, or listed in a lone
+        // repository) is guarded like any worktree, never written to while an
+        // agent may be writing in it.
+        let row = (**s).clone();
+        // A removal's scope: where to run git, which worktrees, and whether
+        // the repository has a remote to say they are backed up.
+        let scope = matches!(action, CliAction::RemoveWorktree(..))
+            .then(|| cohors_actions::removal_scope(s, None))
+            .flatten();
         let now = now_secs();
         let action = action.clone();
         let tx = tx.clone();
         started += 1;
         cohors_actions::spawn_bounded(move || {
+            use cohors_actions::Outcome;
             let result = match &action {
-                CliAction::Fetch => crate::action::fetch(&path, &name),
-                CliAction::Pull => crate::action::pull_ff(&path, &name),
-                CliAction::Push => cohors_actions::push_repo(&path, &name, &worktrees),
+                CliAction::Fetch => Outcome::from_result(crate::action::fetch(&path, &name)),
+                CliAction::Pull => cohors_actions::pull_row(&row, now),
+                CliAction::Push => cohors_actions::push_row(&row, &row.worktrees),
                 // Guarded above: a commit with no message never gets here.
-                CliAction::Commit(message, opts) => cohors_actions::commit_repo(
-                    &path,
-                    &name,
+                CliAction::Commit(message, opts) => cohors_actions::commit_row(
+                    &row,
                     message.as_deref().unwrap_or_default(),
                     *opts,
-                    &worktrees,
+                    &row.worktrees,
                     now,
                 ),
-                CliAction::Stash => crate::action::stash_push(&path, &name),
+                CliAction::Stash => cohors_actions::stash_row(&row, now),
+                CliAction::RemoveWorktree(opts) => match &scope {
+                    Some((main, picked, has_remote)) => cohors_actions::remove_worktrees(
+                        main,
+                        &name,
+                        picked,
+                        *has_remote,
+                        now,
+                        *opts,
+                    ),
+                    None => Outcome::Failed(format!("{name}: has no folder")),
+                },
             };
             let _ = tx.send((name, id, result));
         });
     }
     drop(tx);
     let mut refused_secret = false;
-    for (name, id, result) in rx.iter().take(started) {
-        let (good, message) = match result {
-            Ok(m) => (true, m),
-            Err(m) => (false, m),
-        };
+    let mut failed = 0usize;
+    for (name, id, outcome) in rx.iter().take(started) {
+        // Done is ok; a repo a guard left alone is skipped, never ok; the rest failed.
+        let (good, left_alone) = (outcome.is_done(), outcome.is_skipped());
+        let message = outcome.into_message();
         if good {
             ok += 1;
+        } else if left_alone {
+            skipped += 1;
         } else {
+            failed += 1;
             refused_secret |= message.contains("looks like a secret");
         }
         if human {
             let mark = if good {
                 sgr(color, "32", "✓")
+            } else if left_alone {
+                dim(color, "·")
             } else {
                 sgr(color, "31", "✗")
             };
             println!("    {mark} {message}");
             let _ = std::io::stdout().flush();
         }
-        results.push(serde_json::json!({ "repo": name, "id": id, "ok": good, "skipped": false, "message": message }));
+        results.push(serde_json::json!({ "repo": name, "id": id, "ok": good, "skipped": left_alone, "message": message }));
     }
-    let failed = n - ok - skipped;
     if json {
         println!(
             "{}",
@@ -2082,11 +2200,10 @@ pub fn run_action(
             }))?
         );
     } else {
-        let mut tail = format!("{ok} of {n} ok");
-        if skipped > 0 {
-            tail.push_str(&format!(", {skipped} skipped"));
-        }
-        println!("\n  {}\n", bold(color, &tail));
+        println!(
+            "\n  {}\n",
+            bold(color, &summary_line(n, ok, skipped, failed))
+        );
         if refused_secret {
             println!(
                 "  {}\n",
@@ -2103,6 +2220,23 @@ pub fn run_action(
         return Err(ExitCode(1).into());
     }
     Ok(())
+}
+
+/// What `action` would do in `s`'s linked worktrees, one line each: a push or
+/// commit names what it reaches there; a removal names each folder that would
+/// be deleted and each that is left, and why.
+fn worktree_lines(action: &CliAction, s: &cohors_core::RepoSnapshot, now: i64) -> Vec<String> {
+    match action {
+        CliAction::RemoveWorktree(opts) => match cohors_actions::removal_scope(s, None) {
+            Some((main, picked, has_remote)) if !picked.is_empty() => {
+                cohors_actions::removal_preview(&main, &picked, has_remote, now, *opts)
+            }
+            _ => vec!["no linked worktrees to remove".to_string()],
+        },
+        CliAction::Push => cohors_actions::worktree_preview("push", &s.worktrees, true),
+        CliAction::Commit(..) => cohors_actions::worktree_preview("commit", &s.worktrees, true),
+        _ => Vec::new(),
+    }
 }
 
 /// The files one repo's commit would include, under its row in a dry run:
@@ -3340,6 +3474,7 @@ fn found_groups<'a>(
 /// The repositories a command is about to act on, one per line with its
 /// path; for a commit, each with the files that would go in.
 fn print_targets(targets: &[&cohors_core::RepoSnapshot], action: Option<&CliAction>, color: bool) {
+    let now = now_secs();
     let w = targets
         .iter()
         .map(|s| s.name.chars().count())
@@ -3352,14 +3487,12 @@ fn print_targets(targets: &[&cohors_core::RepoSnapshot], action: Option<&CliActi
         if let (Some(CliAction::Commit(_, opts)), Some(path)) = (action, &s.path) {
             print!("{}", commit_preview(path, *opts, color));
         }
-        // A push or commit also acts in the repo's linked worktrees: say how.
-        let verb = match action {
-            Some(CliAction::Push) => "push",
-            Some(CliAction::Commit(..)) => "commit",
-            _ => "",
-        };
-        for line in cohors_actions::worktree_preview(verb, &s.worktrees, true) {
-            println!("        {}", dim(color, &line));
+        // A push or commit also acts in the repo's linked worktrees, and a
+        // removal is only about them: say how, so nothing is deleted unseen.
+        if let Some(action) = action {
+            for line in worktree_lines(action, s, now) {
+                println!("        {}", dim(color, &line));
+            }
         }
     }
 }
@@ -3512,7 +3645,13 @@ fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> 
     }
 
     let home = cohors_fleet::launchpad::launchpad_home();
-    let overview = cohors_fleet::overview(&repos, home.as_deref(), now_secs());
+    let user_home = cohors_config::paths::home_dir().ok();
+    let overview = cohors_fleet::overview_with_sessions(
+        &repos,
+        home.as_deref(),
+        user_home.as_deref().map(|h| h.as_std_path()),
+        now_secs(),
+    );
     // Each root as shown (`~/…`) and as the path its repos sit under.
     let pairs: Vec<(String, String)> = scanner
         .root_dirs()
@@ -4777,7 +4916,7 @@ mod tests {
         let took = std::time::Duration::from_millis(840);
         let snaps = cohors_core::demo::fleet(now);
         let roots = ["/home/me/projects".to_string()];
-        let r = scan_report(&snaps, &roots, took, now, 140, false, None);
+        let r = scan_report(&snaps, &[], &roots, took, now, 140, false, None);
 
         assert!(r.contains("cohors")); // branded masthead
         // The report says what it actually did, not just what it found.
@@ -4803,7 +4942,7 @@ mod tests {
         let overview = cohors_core::overview(&snaps, &[], &Default::default(), now);
         assert!(!overview.actions.is_empty());
         for action in &overview.actions {
-            assert!(r.contains(action_command(action)), "{}", action.title);
+            assert!(r.contains(&action_command(action)), "{}", action.title);
             assert!(r.contains(&action.title));
         }
         use cohors_core::ActionKind as K;
@@ -4821,7 +4960,8 @@ mod tests {
         // counted: no more (a repo with no remote must not be "published"),
         // no fewer.
         for action in &overview.actions {
-            let Some(query) = action_command(action).split("--select ").nth(1) else {
+            let command = action_command(action);
+            let Some(query) = command.split("--select ").nth(1) else {
                 continue; // a step with no selector, e.g. `cohors launchpad`
             };
             if action.verb.is_none() {
@@ -4853,7 +4993,7 @@ mod tests {
         // No line is ever wider than the terminal, at any width: a wrapped
         // table cannot be read. Narrow terminals drop the branch column.
         for width in [60, 80, 100, 110, 140, 200] {
-            let report = scan_report(&snaps, &roots, took, now, width, false, None);
+            let report = scan_report(&snaps, &[], &roots, took, now, width, false, None);
             for line in report.lines() {
                 assert!(
                     line.chars().count() <= width,
@@ -4868,10 +5008,62 @@ mod tests {
             .find(|l| l.branch.contains('/'))
             .unwrap()
             .branch;
-        assert!(scan_report(&snaps, &roots, took, now, 200, false, None).contains(branch.as_str()));
-        assert!(!scan_report(&snaps, &roots, took, now, 80, false, None).contains(branch.as_str()));
+        assert!(
+            scan_report(&snaps, &[], &roots, took, now, 200, false, None).contains(branch.as_str())
+        );
+        assert!(
+            !scan_report(&snaps, &[], &roots, took, now, 80, false, None).contains(branch.as_str())
+        );
         assert!(!r.contains('\x1b')); // no ANSI when colour is off
-        assert!(scan_report(&snaps, &roots, took, now, 140, true, None).contains('\x1b')); // …and some when it is
+        assert!(scan_report(&snaps, &[], &roots, took, now, 140, true, None).contains('\x1b')); // …and some when it is
+    }
+
+    /// `cohors scan` draws its "do next" from the same overview as `cohors
+    /// overview`, so its step about a worktree is the recommendation `cohors
+    /// options` gives: with the conversation on disk, hand the work back; not a
+    /// second opinion ("commit and push") that contradicts the other surfaces.
+    #[test]
+    fn the_scan_guides_a_worktree_the_way_the_options_engine_does() {
+        let now = 1_700_000_000;
+        let took = std::time::Duration::from_millis(5);
+        let roots = ["/home/me/projects".to_string()];
+        let mut snaps = cohors_core::demo::fleet(now);
+        snaps.retain(|r| r.name == "web-app");
+        snaps[0].worktrees.retain(|w| w.name == "empty-cart");
+        // Quiet for two hours: nobody is writing in it.
+        snaps[0].worktrees[0].touched = Some(now - 7_200);
+        let session = cohors_core::suggest::AgentSession {
+            runner: "claude-code".to_string(),
+            id: "aaaa1111-2222-4333-8444-555566667777".to_string(),
+            repo: snaps[0].id.0.clone(),
+            cwd: snaps[0].worktrees[0].path.to_string(),
+            branch: None,
+            title: "finish the empty cart".to_string(),
+            last_active: now - 3_600,
+        };
+
+        // What `cohors options` recommends for that worktree, with and without
+        // the conversation.
+        let target = cohors_core::options::find_target(&snaps, "web-app/empty-cart").unwrap();
+        let handed = &cohors_core::options::options(&target, Some(&session), now)[0];
+        let saved = &cohors_core::options::options(&target, None, now)[0];
+        assert_eq!(handed.kind, cohors_core::OptionKind::HandBack);
+        assert_ne!(handed.command, saved.command);
+
+        let with = scan_report(
+            &snaps,
+            std::slice::from_ref(&session),
+            &roots,
+            took,
+            now,
+            220,
+            false,
+            None,
+        );
+        assert!(with.contains(&handed.command), "{with}");
+        assert!(!with.contains(&saved.command), "{with}");
+        let without = scan_report(&snaps, &[], &roots, took, now, 220, false, None);
+        assert!(without.contains(&saved.command), "{without}");
     }
 
     /// A missing selector teaches instead of erroring: what the verb does, the
@@ -4930,7 +5122,7 @@ mod tests {
         assert!(plain.contains("not backed up") && plain.contains("commits, 7 days"));
         // Every step shows the command that starts it.
         for action in &o.actions {
-            assert!(plain.contains(action_command(action)), "{}", action.title);
+            assert!(plain.contains(&action_command(action)), "{}", action.title);
         }
         // It fits the terminal at any width: long reasons wrap, nothing spills.
         for width in [60, 80, 100, 140] {
@@ -4959,6 +5151,7 @@ mod tests {
     fn scan_report_handles_an_empty_fleet() {
         let took = std::time::Duration::from_millis(3);
         let r = scan_report(
+            &[],
             &[],
             &["/home/me/projects".to_string()],
             took,
@@ -5044,14 +5237,32 @@ mod tests {
             .collect();
         assert_eq!(clean.len(), 1, "the demo fleet has a calm repo");
         let roots = ["/home/me/code".to_string()];
-        let r = scan_report(&clean, &roots, took, now, 140, false, Some(("name:x", 24)));
+        let r = scan_report(
+            &clean,
+            &[],
+            &roots,
+            took,
+            now,
+            140,
+            false,
+            Some(("name:x", 24)),
+        );
         assert!(
             r.contains("scanned 24 repositories in 5ms, 1 matches --select name:x"),
             "{r}"
         );
         assert!(r.contains(&clean[0].name), "the match is named: {r}");
 
-        let none = scan_report(&[], &roots, took, now, 140, false, Some(("conflicted", 24)));
+        let none = scan_report(
+            &[],
+            &[],
+            &roots,
+            took,
+            now,
+            140,
+            false,
+            Some(("conflicted", 24)),
+        );
         assert!(none.contains("0 match --select conflicted") && none.contains("nothing matched"));
     }
 
@@ -5121,5 +5332,53 @@ mod tests {
         assert_eq!(parse_since("2023-11-14", now).unwrap(), midnight);
         assert_eq!(parse_since("1970-01-02", now).unwrap(), 86_400);
         assert!(parse_since("last tuesday", now).is_err());
+    }
+
+    /// A repo a guard left alone is skipped, never ok: a summary that says
+    /// "3 of 3 ok" after nothing was done is the bug this line replaces.
+    #[test]
+    fn the_summary_never_counts_work_that_was_left_alone_as_done() {
+        assert_eq!(summary_line(3, 3, 0, 0), "3 of 3 ok");
+        assert_eq!(summary_line(3, 1, 2, 0), "1 of 3 ok, 2 skipped");
+        assert_eq!(
+            summary_line(3, 0, 3, 0),
+            "nothing done: all 3 repositories left alone (3 skipped)"
+        );
+        assert_eq!(
+            summary_line(1, 0, 1, 0),
+            "nothing done: the repository left alone (1 skipped)"
+        );
+        assert_eq!(summary_line(3, 1, 1, 1), "1 of 3 ok, 1 skipped, 1 failed");
+        // A failure alongside skips is still said to be one.
+        assert_eq!(summary_line(2, 0, 1, 1), "0 of 2 ok, 1 skipped, 1 failed");
+        assert_eq!(summary_line(2, 0, 0, 2), "0 of 2 ok, 2 failed");
+    }
+
+    /// Every bulk verb names its own question, and a removal says what it is
+    /// about to do rather than "Remove-worktree 2 repositories?".
+    #[test]
+    fn each_verb_asks_its_own_question() {
+        assert_eq!(CliAction::Push.question(2), "Push 2 repositories?");
+        assert_eq!(CliAction::Stash.question(1), "Stash 1 repository?");
+        let remove = CliAction::RemoveWorktree(cohors_actions::RemoveOptions::default());
+        assert_eq!(
+            remove.question(3),
+            "Remove the worktrees listed in 3 repositories?"
+        );
+        assert_eq!(remove.verb(), "remove-worktree");
+    }
+
+    /// The commands the help groups are the commands there are, and the new
+    /// ones are listed where a person would look for them.
+    #[test]
+    fn the_new_commands_are_grouped_in_the_help() {
+        let group = |name: &str| {
+            COMMAND_GROUPS
+                .iter()
+                .find(|(_, _, commands)| commands.contains(&name))
+                .map(|(heading, _, _)| *heading)
+        };
+        assert_eq!(group("options"), Some("See what needs you"));
+        assert_eq!(group("remove-worktree"), Some("Change your repositories"));
     }
 }

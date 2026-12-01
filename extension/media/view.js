@@ -482,7 +482,7 @@
       <span class="selcount" id="selcount">None selected</span>
       ${btn("Select shown", { do: "select-shown" }, { link: true })}${btn("Clear", { do: "select-none" }, { link: true })}
       <span class="grow"></span>
-      ${btn("Fetch", { do: "bulk", verb: "fetch" }, { title: "git fetch. Never touches a working tree." })}${btn("Pull", { do: "bulk", verb: "pull" }, { title: "git pull --ff-only. Asks first." })}${btn("Push", { do: "bulk", verb: "push" }, { title: "git push, never forced. Asks first." })}${btn("Commit", { do: "bulk", verb: "commit" }, { title: "Stage everything and commit with one message. Asks first." })}${btn("Stash", { do: "bulk", verb: "stash" }, { title: "git stash push. Asks first." })}${
+      ${btn("Fetch", { do: "bulk", verb: "fetch" }, { title: "git fetch. Never touches a working tree." })}${btn("Pull", { do: "bulk", verb: "pull" }, { title: "git pull --ff-only. Asks first." })}${btn("Push", { do: "bulk", verb: "push" }, { title: "git push, never forced. Asks first." })}${btn("Commit", { do: "bulk", verb: "commit" }, { title: "Stage everything and commit with one message. Asks first." })}${btn("Stash", { do: "bulk", verb: "stash" }, { title: "git stash push. Asks first." })}${btn("Remove worktrees", { do: "bulk", verb: "remove_worktree" }, { title: "git worktree remove, only where nothing in the worktree is lost. Asks first." })}${
       // A shell command in each repository runs their code too, so it honours
       // Workspace Trust; `untrusted` keeps it disabled when rows are ticked.
       btn("Run…", { do: "bulk", verb: "run", untrusted: m.trusted ? null : "1" }, m.trusted

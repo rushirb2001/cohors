@@ -291,7 +291,11 @@ fn git2_extras(path: &Utf8Path, now: i64) -> Extras {
     // scan, like the main checkout's status: files change without a ref moving.
     extras.worktrees = linked_worktrees(&repo, extras.remote_url.is_some());
     // And when this checkout is itself a linked worktree: where it belongs.
-    extras.linked = linked_row(&repo, extras.remote_url.is_some());
+    extras.linked = linked_row(
+        &repo,
+        extras.remote_url.is_some(),
+        extras.worktree.is_dirty(),
+    );
 
     // `stash_foreach` needs `&mut`, so do it last after the shared borrows end.
     // Index 0 is the most recent stash; capture its oid to time it afterward.
@@ -577,8 +581,16 @@ pub(crate) fn main_head_of_linked(repo: &git2::Repository) -> Option<git2::Oid> 
 /// repository's main checkout, and the commits it holds that are on no remote
 /// (the same count its repository's own list gives it, see
 /// [`unpushed_commits`]). `None` for a main checkout.
+///
+/// `dirty` says it has uncommitted files, whose newest change time the row
+/// carries (what tells a write layer that an agent is working in it right now,
+/// as [`linked_worktree`] reads it for the repository's own list).
 #[cfg(feature = "git2-fallback")]
-fn linked_row(repo: &git2::Repository, has_remote: bool) -> Option<cohors_core::LinkedRow> {
+fn linked_row(
+    repo: &git2::Repository,
+    has_remote: bool,
+    dirty: bool,
+) -> Option<cohors_core::LinkedRow> {
     if !repo.is_worktree() {
         return None;
     }
@@ -595,6 +607,10 @@ fn linked_row(repo: &git2::Repository, has_remote: bool) -> Option<cohors_core::
         // Only its repository's own list knows what its siblings share; the
         // scanner copies that in when it reads the two together.
         unpushed_unique: unpushed,
+        touched: if dirty { newest_change(repo) } else { None },
+        // A linked worktree's own git folder (`<common>/worktrees/<name>/`)
+        // holds the `locked` file that `git worktree lock` writes.
+        locked: repo.path().join("locked").exists(),
     })
 }
 

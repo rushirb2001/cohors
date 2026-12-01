@@ -305,7 +305,11 @@ pub fn verb_binding(verb: &str) -> Option<VerbBinding> {
         "run" => VerbBinding::Direct(Cmd::RunCommand),
         // Confirm-gated: the key (or `:` command) opens a modal, then
         // ConfirmAccept runs it. Fetch, pull and push ask too (ADR-077).
-        "fetch" | "pull" | "push" | "stash" | "commit" => VerbBinding::Confirmed,
+        // Removing worktrees is the `:remove-worktree` command, then a
+        // confirmation that lists each folder (never a bare key).
+        "fetch" | "pull" | "push" | "stash" | "commit" | "remove_worktree" => {
+            VerbBinding::Confirmed
+        }
         _ => return None,
     })
 }
@@ -334,6 +338,19 @@ pub enum ConfirmAction {
     BulkStash(Vec<RepoId>),
     /// `git add -A && git commit -m <message>` across these repos.
     BulkCommit { ids: Vec<RepoId>, message: String },
+    /// `git worktree remove` for the linked worktrees of these repos that hold
+    /// nothing which is not already on a remote. `steps` is what the
+    /// confirmation lists, one line per worktree: the folder that goes, or why
+    /// one is left. Only a typed command opens it, never a bare key.
+    RemoveWorktrees {
+        ids: Vec<RepoId>,
+        /// The lines that delete a folder come first, then the ones left alone,
+        /// so a long list can never push a folder that will be deleted out of
+        /// sight behind reasons for the ones that will not.
+        steps: Vec<String>,
+        /// How many of the leading `steps` delete a folder.
+        removing: usize,
+    },
     /// Hand this repo to the user's coding agent with the `setup-repo` prompt
     /// (`cohors agent setup-repo`). Not destructive, but it starts an agent
     /// session with a prompt already submitted, so it asks first.
@@ -619,6 +636,12 @@ pub struct App {
     /// by the renderer, which knows how many rows the wrapped text takes).
     pub help_scroll: u16,
     pub help_max: std::cell::Cell<u16>,
+    /// How far the confirmation's list is scrolled, and how far it can go (set
+    /// each frame by the renderer). A removal can name more worktrees than a
+    /// screen holds, and every folder that will be deleted has to be reachable
+    /// before the person says yes.
+    pub confirm_scroll: u16,
+    pub confirm_max: std::cell::Cell<u16>,
 }
 
 /// The per-repo detail pane: lazily-loaded git facts for one repo, scrollable.
@@ -755,6 +778,8 @@ impl App {
             hits: Default::default(),
             help_scroll: 0,
             help_max: Default::default(),
+            confirm_scroll: 0,
+            confirm_max: Default::default(),
         }
     }
 
@@ -1711,6 +1736,7 @@ impl App {
             Some(C::Pull) => return self.request_remote(BulkVerb::Pull),
             Some(C::Push) => return self.request_remote(BulkVerb::Push),
             Some(C::Commit(message)) => self.request_bulk_commit(message),
+            Some(C::RemoveWorktree) => self.request_remove_worktrees(),
             Some(C::Refresh) => return Cmd::Refresh,
             Some(C::Standup) => return self.open_standup(),
             Some(C::Launchpad) => return self.open_launchpad(),
@@ -1919,6 +1945,30 @@ impl App {
     }
 
     fn on_key_confirm(&mut self, key: KeyEvent) -> Cmd {
+        // A list too long for the screen scrolls, so every line of it can be
+        // read before answering. Only the arrows and page keys scroll, and
+        // only while there is something to scroll to; every other key still
+        // answers (the default is No).
+        let max = self.confirm_max.get();
+        if max > 0 {
+            let scroll = self.confirm_scroll;
+            let moved = match key.code {
+                KeyCode::Down => Some((scroll + 1).min(max)),
+                KeyCode::Up => Some(scroll.saturating_sub(1)),
+                KeyCode::PageDown => Some((scroll + 10).min(max)),
+                KeyCode::PageUp => Some(scroll.saturating_sub(10)),
+                KeyCode::Home => Some(0),
+                KeyCode::End => Some(max),
+                _ => None,
+            };
+            if let Some(to) = moved {
+                self.confirm_scroll = to;
+                return Cmd::None;
+            }
+        }
+        // Whichever way it ends, the next confirmation starts at the top.
+        self.confirm_scroll = 0;
+        self.confirm_max.set(0);
         // Default is No: only an explicit y/Y proceeds; anything else cancels.
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
@@ -2191,6 +2241,59 @@ impl App {
         self.mode = Mode::Confirm;
     }
 
+    /// Open the confirmation for removing the target repos' linked worktrees:
+    /// it lists, for each worktree, the folder that would be deleted or why it
+    /// is left alone, by the same rule the removal itself applies.
+    fn request_remove_worktrees(&mut self) {
+        let mut ids = Vec::new();
+        // The folders that will be deleted, and the worktrees left alone: kept
+        // apart so the first are listed first and in full.
+        let mut removes = Vec::new();
+        let mut left_alone = Vec::new();
+        for id in self.action_targets() {
+            let Some(repo) = self.repos.iter().find(|r| r.id == id && !r.has_error()) else {
+                continue;
+            };
+            let Some((main, picked, has_remote)) = cohors_actions::removal_scope(repo, None) else {
+                continue;
+            };
+            if picked.is_empty() {
+                continue;
+            }
+            let strict = cohors_actions::RemoveOptions::default();
+            for step in cohors_actions::removal_steps(&main, &picked, has_remote, self.now, strict)
+            {
+                let line = format!("{}: {}", repo.name, step.line);
+                if step.removes {
+                    removes.push(line);
+                } else {
+                    left_alone.push(line);
+                }
+            }
+            ids.push(id);
+        }
+        if ids.is_empty() {
+            self.status = Some("no linked worktrees in the selected repos".to_string());
+            return;
+        }
+        let (removing, left) = (removes.len(), left_alone.len());
+        let mut steps = removes;
+        steps.extend(left_alone);
+        let s = if removing == 1 { "" } else { "s" };
+        self.confirm_scroll = 0;
+        self.confirm = Some(Pending {
+            prompt: format!(
+                "Remove worktrees? {removing} folder{s} will be deleted, {left} left alone, none forced"
+            ),
+            action: ConfirmAction::RemoveWorktrees {
+                ids,
+                steps,
+                removing,
+            },
+        });
+        self.mode = Mode::Confirm;
+    }
+
     /// Open the confirmation modal for committing the target repos' changes with
     /// `message` (mirrors [`Self::request_bulk_stash`] — commit is confirm-gated
     /// since it writes history, ADR-008).
@@ -2259,6 +2362,15 @@ impl App {
                         run.scroll.saturating_add(3).min(max)
                     };
                 }
+            }
+            // The wheel moves a long confirmation list, and never answers it.
+            Mode::Confirm => {
+                let max = self.confirm_max.get();
+                self.confirm_scroll = if toward_top {
+                    self.confirm_scroll.saturating_sub(3)
+                } else {
+                    self.confirm_scroll.saturating_add(3).min(max)
+                };
             }
             // The rest move as their arrow keys do: the repository detail and
             // the task board scroll three lines a notch, a picker one choice.
@@ -2492,6 +2604,7 @@ mod tests {
             label: String::new(),
             verb: Some("push".to_string()),
             repos: repos.iter().map(|r| r.to_string()).collect(),
+            guide: None,
         };
         let mut app = demo_app();
         // Three repositories of the sample fleet, by id.
@@ -2559,6 +2672,7 @@ mod tests {
             label: String::new(),
             verb: Some("stash".to_string()),
             repos: vec![target.0.clone()],
+            guide: None,
         }];
         assert_eq!(app.on_key(code(KeyCode::Enter)), Cmd::None);
         assert_eq!(app.mode, Mode::Confirm);
@@ -2579,6 +2693,7 @@ mod tests {
             label: String::new(),
             verb: Some("obliterate".to_string()),
             repos: vec!["demo/payments".to_string()],
+            guide: None,
         }];
         // A verb this build does not know is shown, not executed.
         assert_eq!(app.on_key(key('f')), Cmd::None);
@@ -3585,6 +3700,95 @@ mod tests {
                 remote(verb, &row),
                 ":{typed}"
             );
+        }
+    }
+
+    /// Removing worktrees deletes folders, so there is no key for it: it is a
+    /// typed command, and the confirmation it opens lists each worktree (the
+    /// folder that goes, or why one is left) before anything is deleted.
+    #[test]
+    fn removing_worktrees_is_a_typed_command_that_lists_every_folder_first() {
+        let mut app = demo_app();
+        app.on_key(key('5'));
+        app.selected = app
+            .view()
+            .iter()
+            .position(|row| app.repos[row.index].name == "web-app")
+            .unwrap();
+        app.on_key(key(':'));
+        for c in "remove-worktree".chars() {
+            app.on_key(key(c));
+        }
+        assert_eq!(app.on_key(code(KeyCode::Enter)), Cmd::None);
+        assert_eq!(app.mode, Mode::Confirm);
+        let pending = app.confirm.as_ref().expect("a confirmation");
+        let ConfirmAction::RemoveWorktrees {
+            ids,
+            steps,
+            removing,
+        } = &pending.action
+        else {
+            panic!("expected a removal: {:?}", pending.action);
+        };
+        assert_eq!(ids.len(), 1);
+        // None of the sample's worktrees can go: none of them delete a folder.
+        assert_eq!(*removing, 0);
+        // The sample's two agent worktrees both hold work, so both are named
+        // and both are left alone, with the reason.
+        assert_eq!(steps.len(), 2, "{steps:?}");
+        assert!(
+            steps.iter().all(|s| s.starts_with("web-app: worktree ")),
+            "{steps:?}"
+        );
+        assert!(steps.iter().all(|s| s.contains("left alone")), "{steps:?}");
+        // Declining leaves everything as it was.
+        app.on_key(key('n'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.confirm.is_none());
+    }
+
+    #[test]
+    fn a_repo_without_worktrees_has_nothing_to_remove_and_asks_nothing() {
+        let mut app = demo_app();
+        app.on_key(key('5'));
+        app.selected = app
+            .view()
+            .iter()
+            .position(|row| {
+                app.repos[row.index].worktrees.is_empty() && !app.repos[row.index].has_error()
+            })
+            .unwrap();
+        app.on_key(key(':'));
+        for c in "rw".chars() {
+            app.on_key(key(c));
+        }
+        app.on_key(code(KeyCode::Enter));
+        assert!(app.confirm.is_none());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("no linked worktrees in the selected repos")
+        );
+    }
+
+    /// Never a bare keystroke: no printable key, on any card or on the
+    /// repository table, opens a removal.
+    #[test]
+    fn no_single_key_opens_a_worktree_removal() {
+        for screen_key in [None, Some('5')] {
+            for typed in ' '..='~' {
+                let mut app = demo_app();
+                if let Some(k) = screen_key {
+                    app.on_key(key(k));
+                }
+                app.on_key(key(typed));
+                assert!(
+                    !matches!(
+                        app.confirm.as_ref().map(|p| &p.action),
+                        Some(ConfirmAction::RemoveWorktrees { .. })
+                    ),
+                    "`{typed}` opened a removal"
+                );
+            }
         }
     }
 

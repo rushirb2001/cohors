@@ -10,6 +10,7 @@
 use cohors_core::RepoSnapshot;
 use serde_json::{Value, json};
 
+use crate::git::Outcome;
 use crate::registry::Tier;
 
 /// Which mutating tiers the surface has enabled (ADR-025). Enforcement happens
@@ -53,6 +54,23 @@ pub fn dispatch(
             } else {
                 None
             };
+            let worktrees = crate::orchestrate::includes_worktrees(args);
+            // `remove_worktree` removes linked worktrees and nothing else, so
+            // the opt-in every call that reaches into worktrees needs is
+            // required of it outright, a preview included.
+            if verb == "remove_worktree" && !worktrees {
+                return Err(
+                    "`remove_worktree` removes linked worktrees: pass \"worktrees\": true to say you mean them (preview first with \"dry_run\": true)."
+                        .to_string(),
+                );
+            }
+            // Which one worktree a removal picks (a name, folder or branch);
+            // every worktree of the selected repos when it is omitted.
+            let only: Option<String> = (verb == "remove_worktree")
+                .then(|| args.get("worktree").and_then(Value::as_str))
+                .flatten()
+                .filter(|w| !w.trim().is_empty())
+                .map(str::to_string);
             let needs_confirm = def.needs_confirm;
             let authorize = || {
                 if !caps.allow_writes {
@@ -69,12 +87,14 @@ pub fn dispatch(
                 "commit" => json!({ "commit": message.clone().unwrap_or_default() }),
                 "pull" => json!("pull --ff-only"),
                 "stash" => json!("stash push"),
+                "remove_worktree" => json!({ "remove_worktree": only }),
                 other => json!(other),
             };
             // The worktree-mutating verbs skip conflicted / mid-operation repos
-            // (see `worktree_block`); fetch and push never touch the worktree.
+            // (see `worktree_block`); fetch and push never touch the worktree,
+            // and removing a clean linked worktree does not care what the
+            // main checkout is in the middle of.
             let guard_worktree = matches!(verb, "pull" | "commit" | "stash");
-            let worktrees = crate::orchestrate::includes_worktrees(args);
             crate::orchestrate::git_action(
                 verb,
                 label,
@@ -90,26 +110,33 @@ pub fn dispatch(
                         &s.name,
                     );
                     match verb {
-                        "fetch" => crate::git::fetch(path, name),
-                        "pull" => crate::git::pull_ff(path, name),
+                        "fetch" => Outcome::from_result(crate::git::fetch(path, name)),
+                        // A row that is a linked worktree keeps the worktree
+                        // guard (an agent writing there, a merge paused there).
+                        "pull" => crate::git::pull_row(s, now),
                         // Push and commit reach the repo's linked worktrees too:
                         // that is where agents leave work.
                         // A row that is itself a linked worktree (one-repo
                         // mode lists each checkout) is worktree work too: the
                         // same opt-in, however the worktree was reached.
-                        "push" | "commit" if s.linked.is_some() && !worktrees => Ok(format!(
-                            "{name}: a linked worktree, left as is; pass worktrees: true to {verb} it too"
-                        )),
+                        "push" | "commit" if s.linked.is_some() && !worktrees => {
+                            Outcome::Skipped(format!(
+                                "{name}: a linked worktree, left as is; pass worktrees: true to {verb} it too"
+                            ))
+                        }
                         "push" | "commit" => {
                             // Worktrees only when the call asked for them; else
                             // the result says what was left there.
                             let reach = if worktrees { &s.worktrees[..] } else { &[] };
+                            // `*_row` sends a row that is itself a worktree
+                            // through the worktree guards (an agent writing
+                            // there, a merge paused there) and a repository's
+                            // row through the repository's own path.
                             let done = if verb == "push" {
-                                crate::git::push_repo(path, name, reach)
+                                crate::git::push_row(s, reach)
                             } else {
-                                crate::git::commit_repo(
-                                    path,
-                                    name,
+                                crate::git::commit_row(
+                                    s,
                                     message.as_deref().expect("commit message"),
                                     crate::git::CommitOptions::default(),
                                     reach,
@@ -124,12 +151,26 @@ pub fn dispatch(
                             if left.is_empty() {
                                 done
                             } else {
-                                let add = |m: String| format!("{m}; {}", left.join("; "));
-                                done.map(add).map_err(add)
+                                done.with_note(&left.join("; "))
                             }
                         }
-                        "stash" => crate::git::stash_push(path, name),
-                        other => Err(format!("`{other}` is not a git write action")),
+                        "stash" => crate::git::stash_row(s, now),
+                        "remove_worktree" => {
+                            match crate::orchestrate::removal_scope(s, only.as_deref()) {
+                                // The strict reading: an agent's call has no
+                                // commit of its own to excuse.
+                                Some((main, picked, has_remote)) => crate::git::remove_worktrees(
+                                    &main,
+                                    name,
+                                    &picked,
+                                    has_remote,
+                                    now,
+                                    crate::git::RemoveOptions::default(),
+                                ),
+                                None => Outcome::Failed(format!("{name}: has no folder")),
+                            }
+                        }
+                        other => Outcome::Failed(format!("`{other}` is not a git write action")),
                     }
                 },
             )
@@ -170,6 +211,7 @@ fn run_dispatch(
             json!({ "run": command }),
             &targets,
             false,
+            now,
         ));
     }
     if !caps.allow_run {
@@ -232,6 +274,8 @@ mod tests {
             main: "/nonexistent/main".into(),
             unpushed: 1,
             unpushed_unique: 1,
+            touched: None,
+            locked: false,
         });
         let caps = Caps {
             allow_writes: true,
@@ -253,7 +297,9 @@ mod tests {
             message.contains("a linked worktree, left as is; pass worktrees: true"),
             "{message}"
         );
-        assert_eq!(v["results"][0]["ok"], true);
+        // Nothing was pushed, so it is not "ok": it was left alone on purpose.
+        assert_eq!(v["results"][0]["ok"], false);
+        assert_eq!(v["results"][0]["skipped"], true);
     }
 
     fn call(verb: &str, args: Value, caps: Caps) -> Result<Value, String> {

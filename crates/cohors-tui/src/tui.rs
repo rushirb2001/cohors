@@ -62,6 +62,8 @@ enum ActionKind {
     Stash,
     /// Commit with this message (the others carry no payload).
     Commit(String),
+    /// Remove the repo's linked worktrees that hold nothing unsaved.
+    RemoveWorktree,
 }
 
 /// An in-flight bulk batch, for the aggregate progress/summary status line.
@@ -541,6 +543,9 @@ fn run_loop(
                                 ConfirmAction::BulkCommit { ids, message } => {
                                     start_bulk_commit(&mut app, &tx, ids, message, &mut batch)
                                 }
+                                ConfirmAction::RemoveWorktrees { ids, .. } => {
+                                    start_remove_worktrees(&mut app, &tx, ids, &mut batch)
+                                }
                                 ConfirmAction::AgentSetup(id) => {
                                     run_agent_setup(terminal, &mut app, &scanner, &tx, &id)?
                                 }
@@ -889,6 +894,7 @@ fn start_action_on(
         ActionKind::Push | ActionKind::PushBranch { .. } => ("pushing", "pushed"),
         ActionKind::Stash => ("stashing", "stashed"),
         ActionKind::Commit(_) => ("committing", "committed"),
+        ActionKind::RemoveWorktree => ("removing worktrees", "checked worktrees in"),
     };
     // Surface any guarded skips alongside the progress note.
     let skip_note = if skipped_count > 0 {
@@ -977,6 +983,38 @@ fn start_fetch_all(app: &mut App, tx: &Sender<BgMsg>, batch: &mut Option<Batch>)
 
 /// Stash changes across the given repos (post-confirmation) on the per-repo
 /// busy/`ActionDone` path, so each row re-snapshots when done.
+/// Remove the linked worktrees of `ids` that hold nothing unsaved, on the
+/// shared action pool, each repo re-read first so what goes is what is there
+/// now. Only an accepted confirmation, which listed every folder, gets here.
+fn start_remove_worktrees(
+    app: &mut App,
+    tx: &Sender<BgMsg>,
+    ids: Vec<RepoId>,
+    batch: &mut Option<Batch>,
+) {
+    let targets: Vec<(RepoId, Utf8PathBuf, String)> = ids
+        .iter()
+        .filter_map(|id| app.repos.iter().find(|r| &r.id == id))
+        .filter(|r| !r.has_error())
+        .filter_map(|r| r.path.clone().map(|p| (r.id.clone(), p, r.name.clone())))
+        .filter(|(id, _, _)| !app.busy.contains(id))
+        .collect();
+    if targets.is_empty() {
+        app.status = Some("no repos to remove worktrees from".to_string());
+        return;
+    }
+    *batch = Some(Batch {
+        total: targets.len(),
+        doing: "removing worktrees",
+        done: "checked worktrees in",
+    });
+    app.status = Some(format!("removing worktrees in {} repos…", targets.len()));
+    for (id, path, name) in targets {
+        app.busy.insert(id.clone());
+        spawn_action(tx.clone(), ActionKind::RemoveWorktree, id, path, name);
+    }
+}
+
 fn start_bulk_stash(
     app: &mut App,
     tx: &Sender<BgMsg>,
@@ -1516,7 +1554,15 @@ fn spawn_overview(app: &App, tx: &Sender<BgMsg>, seq: &mut u64) {
     std::thread::spawn(move || {
         let home = cohors_fleet::launchpad::launchpad_home();
         // The one overview every front-end shares; this crate only lays it out.
-        let overview = cohors_fleet::overview(&repos, home.as_deref(), now_secs());
+        // With the agents' conversations, so the step about work in worktrees
+        // says what `cohors options` says about each one.
+        let user_home = cohors_config::paths::home_dir().ok();
+        let overview = cohors_fleet::overview_with_sessions(
+            &repos,
+            home.as_deref(),
+            user_home.as_deref().map(|h| h.as_std_path()),
+            now_secs(),
+        );
         let entries = cohors_fleet::launchpad_bundle(&repos, home.as_deref()).entries;
         let _ = tx.send(BgMsg::OverviewReady {
             seq,
@@ -1642,39 +1688,67 @@ fn spawn_action(tx: Sender<BgMsg>, kind: ActionKind, id: RepoId, path: Utf8PathB
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        // Push and commit reach the repo's linked worktrees too, read fresh
-        // so an agent's latest work is what is acted on.
-        let worktrees = || {
-            cohors_fleet::snapshot_repo(
+        // The row read fresh, so what is acted on is what is there now (an
+        // agent's latest work, and when its files last changed). Push, commit,
+        // pull and stash go through the `*_row` actions: a row that is itself a
+        // worktree is guarded like any worktree (never written to while an
+        // agent may be writing in it), and a repository's row reaches its
+        // linked worktrees too.
+        let fresh = || {
+            let mut row = cohors_fleet::snapshot_repo(
                 &RepoRef {
                     id: id.clone(),
                     path: Some(path.clone()),
                 },
                 now,
-            )
-            .worktrees
+            );
+            // The name the dashboard shows (it may be an alias), for messages.
+            row.name = name.clone();
+            row
         };
+        use cohors_actions::Outcome;
         let outcome = match kind {
-            ActionKind::Fetch => action::fetch(&path, &name),
-            ActionKind::Pull => action::pull_ff(&path, &name),
-            ActionKind::Push => action::push_repo(&path, &name, &worktrees()),
+            ActionKind::Fetch => Outcome::from_result(action::fetch(&path, &name)),
+            ActionKind::Pull => action::pull_row(&fresh(), now),
+            ActionKind::Push => {
+                let row = fresh();
+                action::push_row(&row, &row.worktrees)
+            }
             ActionKind::PushBranch {
                 branch,
                 set_upstream,
-            } => action::push_branch(&path, &name, &branch, set_upstream),
-            ActionKind::Stash => action::stash_push(&path, &name),
-            ActionKind::Commit(message) => action::commit_repo(
-                &path,
-                &name,
-                &message,
-                cohors_actions::CommitOptions::default(),
-                &worktrees(),
-                now,
-            ),
+            } => Outcome::from_result(action::push_branch(&path, &name, &branch, set_upstream)),
+            ActionKind::Stash => action::stash_row(&fresh(), now),
+            ActionKind::Commit(message) => {
+                let row = fresh();
+                action::commit_row(
+                    &row,
+                    &message,
+                    cohors_actions::CommitOptions::default(),
+                    &row.worktrees,
+                    now,
+                )
+            }
+            ActionKind::RemoveWorktree => {
+                // Read fresh, so what is removed is what is there now.
+                let row = fresh();
+                match cohors_actions::removal_scope(&row, None) {
+                    Some((main, picked, has_remote)) => cohors_actions::remove_worktrees(
+                        &main,
+                        &name,
+                        &picked,
+                        has_remote,
+                        now,
+                        // The strict reading: the dashboard makes no commit of
+                        // its own to excuse.
+                        cohors_actions::RemoveOptions::default(),
+                    ),
+                    None => Outcome::Failed(format!("{name}: has no folder")),
+                }
+            }
         };
-        let message = match outcome {
-            Ok(m) | Err(m) => m,
-        };
+        // A repo left alone on purpose reads as what it is in the toast.
+        let message = outcome.into_message();
         let snapshot = Some(Box::new(cohors_fleet::snapshot_repo(
             &RepoRef {
                 id: id.clone(),

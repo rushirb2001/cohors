@@ -31,6 +31,69 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.12] — 2026-12-01
+
+### Added
+
+- `cohors options <repo>[/<worktree>]` says what can be done with one checkout,
+  best first: hand the work back to the agent that made it (when its
+  conversation is still on this machine), save it (commit and push), push,
+  stash, remove the worktree when nothing in it is lost, open it, or wait
+  because an agent may still be writing. Each option names its steps, what it
+  changes, and the exact command. The MCP `options` tool returns the same list,
+  and one function decides it for every surface.
+- `cohors remove-worktree` (and the `remove_worktree` MCP tool, behind
+  `--allow-writes`, `confirm` and `worktrees: true`) removes a linked worktree
+  with `git worktree remove`, never forced, and only when it is clean, every
+  commit in it is on a remote, it is not locked, no agent is working in it and
+  it holds no ignored file (a `.env`, a local settings file) that exists nowhere
+  else: git does not count ignored files as changes, so they would go with the
+  folder. Ignored build folders (`node_modules/`, `target/`, `.venv/`) do not
+  hold it back and are named in the confirmation. Every other worktree is left
+  alone with the reason; its branch stays. In the
+  dashboard it is the typed command `:remove-worktree`, which lists every
+  folder before anything is deleted.
+- Worktrees can be named `repo/worktree` in `options`, `path`, `push`, `commit`,
+  `stash` and `remove-worktree`.
+- `cohors remove-worktree --just-saved` skips the one check that holds back a
+  worktree whose newest commit is under ten minutes old, for the removal that
+  ends the "save and remove" chain `cohors options` offers. Nothing else is
+  skipped: a dirty, locked, unpushed or recently written worktree stays.
+
+### Changed
+
+- The step about work sitting in worktrees now says what `cohors options` says
+  for the worktree holding the most: its button and command are the recommended
+  option's, in `cohors overview`, `cohors next`, the MCP `overview` and `next`
+  tools and the dashboard. It no longer tells you to push uncommitted files.
+
+### Fixed
+
+- A worktree a guard left alone (conflicts, a rebase in progress, files changed
+  minutes ago) is reported as skipped, not ok: `cohors commit -s worktree-work`
+  no longer prints "3 of 3 ok" after doing nothing, and an agent's call gets
+  `skipped: true`.
+- The "save and remove" option finishes: it used to commit and push, and then
+  the removal refused the commit it had just made, leaving the worktree behind.
+- Naming one worktree (`cohors commit|stash|pull|push api/agent-a`), or acting
+  on a lone repository's worktree rows, no longer writes under an agent: a
+  commit, stash or pull leaves a worktree alone while its files changed in the
+  last ten minutes (a clean one, while its newest commit is that new), when that
+  time cannot be read, or while a merge is paused in it.
+- The web page's `/api/overview`, the live payload behind `/api/next` and
+  `cohors watch --json` (the editor extension), and `cohors scan` now guide
+  worktree work from the agents' conversations, like `cohors overview`, `next`
+  and the MCP tools: where a conversation is on disk they say "hand it back"
+  instead of a second, contradicting "commit and push".
+- A lone repository's worktrees (and any worktree that is a row of its own) are
+  found by `cohors options`, the MCP `options` tool and `cohors remove-worktree`
+  instead of "has no linked worktrees"; `remove-worktree api` means all of them.
+- A clean worktree on no branch whose work is all on a remote can be removed
+  (`options` used to offer only to look at it).
+- The removal confirmation lists every folder that will be deleted, first and in
+  full, and scrolls when there are more than fit; only the worktrees left alone
+  are summed up.
+
 ## [0.9.11] — 2026-11-30
 
 ### Added

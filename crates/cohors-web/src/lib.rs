@@ -11,11 +11,19 @@
 /// The action verbs the browser's action bar offers — one button per registry
 /// verb, in registry order. Compiled on both targets so the native server test
 /// can enforce write parity with `cohors_actions::registry()`.
-pub const ACTION_VERBS: &[&str] = &["fetch", "pull", "push", "commit", "stash", "run"];
+pub const ACTION_VERBS: &[&str] = &[
+    "fetch",
+    "pull",
+    "push",
+    "commit",
+    "stash",
+    "remove_worktree",
+    "run",
+];
 
 /// The verbs whose registry entry demands a deliberate `confirm` — the browser
 /// runs these through a server-side dry-run preview + a Confirm click.
-pub const CONFIRM_VERBS: &[&str] = &["commit", "stash", "run"];
+pub const CONFIRM_VERBS: &[&str] = &["commit", "stash", "remove_worktree", "run"];
 
 /// Quote `text` as one word for a POSIX shell: wrap it in single quotes and
 /// write each embedded single quote as `'\''` (close the quote, an escaped

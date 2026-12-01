@@ -186,12 +186,12 @@ async function wiring() {
     // The verbs `cohors_actions::registry()` declares, in its order. The MCP
     // server and the terminal UI have parity tests for the same list.
     const registry = fs.readFileSync(path.join(EXT, "..", "crates", "cohors-actions", "src", "registry.rs"), "utf8");
-    const verbs = [...registry.matchAll(/^\s*verb: "([a-z]+)",/gm)].map((m) => m[1]);
+    const verbs = [...registry.matchAll(/^\s*verb: "([a-z_]+)",/gm)].map((m) => m[1]);
     assert(verbs.length >= 6, "expected the registry's verbs");
     assert.deepStrictEqual(Cohors.VERBS, verbs, "src/cohors.js VERBS must match the registry");
     // Every verb has its words in the host, and runs through runVerb.
     const info = /const VERB_INFO = \{([\s\S]*?)\n\};/.exec(host)[1];
-    assert.deepStrictEqual([...info.matchAll(/^\s+([a-z]+):\s+\{ title:/gm)].map((m) => m[1]), verbs, "VERB_INFO covers every verb");
+    assert.deepStrictEqual([...info.matchAll(/^\s+([a-z_]+):\s+\{ title:/gm)].map((m) => m[1]), verbs, "VERB_INFO covers every verb");
     assert(/Cohors\.VERBS\.map\(\(v\) => \(\{ label: VERB_INFO\[v\]\.title/.test(host), "the picker offers every verb");
     const bulk = V.page(demoState(), demoUi({ page: "repos" })).find((s) => s.id === "bulk").html;
     for (const v of verbs) assert(bulk.includes(`data-verb="${v}"`), `the bulk bar has no ${v}`);

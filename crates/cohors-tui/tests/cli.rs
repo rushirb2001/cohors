@@ -1063,3 +1063,585 @@ fn hook_is_hidden_from_help_but_has_its_own() {
         "it shows how to wire it up: {own}"
     );
 }
+
+// ----- `cohors options` and `cohors remove-worktree` ---------------------------
+//
+// Made-up repositories only, and HOME pointed at a temp folder: `options`
+// looks for the agent conversations under the home folder, and a test must
+// never read the real one.
+
+/// A read or write command run against `root`, with every folder cohors might
+/// read (home, config, cache) inside `cache`.
+fn isolated(cache: &Path, root: &Path, args: &[&str]) -> Command {
+    let mut cmd = read_cmd(cache, root, args);
+    cmd.env("HOME", cache).env("XDG_CONFIG_HOME", cache);
+    cmd
+}
+
+#[test]
+fn options_names_what_can_be_done_with_a_worktree_best_first() {
+    let base = TempDir::new().unwrap();
+    let (_repo, _agent) = repo_with_left_behind_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["options", "api/agent-a", "--json"],
+    )
+    .assert()
+    .success();
+    let report: serde_json::Value = serde_json::from_str(&stdout_of(&out)).expect("JSON");
+    assert_eq!(report["target"], "api/agent-a");
+    assert_eq!(report["worktree"], "agent-a");
+    // Made under `.claude/worktrees/`: Claude Code's.
+    assert_eq!(report["maker"], "claude");
+    assert_eq!(report["state"], "1 commit not pushed");
+    let kinds: Vec<&str> = report["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["kind"].as_str().unwrap())
+        .collect();
+    // One commit nobody pushed, nothing uncommitted: push is the way, and
+    // pushing then removing the worktree is offered after it.
+    assert_eq!(kinds, ["push", "push_and_remove", "open"]);
+    let first = &report["options"][0];
+    assert_eq!(first["recommended"], true);
+    assert_eq!(first["command"], "cohors push api/agent-a");
+    assert_eq!(report["options"][1]["removes_files"], true);
+
+    // The same list as a report for a person, command under each option.
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["options", "api/agent-a", "--report"],
+    )
+    .assert()
+    .success();
+    let text = stdout_of(&out);
+    assert!(text.contains("options: api/agent-a"), "{text}");
+    assert!(text.contains("recommended"), "{text}");
+    assert!(text.contains("cohors push api/agent-a"), "{text}");
+    assert!(text.contains("made by Claude"), "{text}");
+
+    // The folder of a worktree can be named by `path`, too.
+    let out = isolated(cache.path(), base.path(), &["path", "api/agent-a"])
+        .assert()
+        .success();
+    assert!(
+        stdout_of(&out)
+            .trim_end()
+            .ends_with(".claude/worktrees/agent-a")
+    );
+}
+
+#[test]
+fn options_explains_a_name_that_fits_nothing() {
+    let base = TempDir::new().unwrap();
+    let (_repo, _agent) = repo_with_left_behind_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+
+    // A worktree the repository does not have: say which it has.
+    let out = isolated(cache.path(), base.path(), &["options", "api/nope"])
+        .assert()
+        .code(2);
+    let err = stderr_of(&out);
+    assert!(err.contains("agent-a"), "{err}");
+    assert!(stdout_of(&out).is_empty());
+
+    // A repository that is not there: the usual did-you-mean.
+    let out = isolated(cache.path(), base.path(), &["options", "apj"])
+        .assert()
+        .code(1);
+    assert!(stderr_of(&out).contains("no repository matches"));
+}
+
+#[test]
+fn remove_worktree_leaves_unsaved_work_and_removes_a_saved_worktree() {
+    let base = TempDir::new().unwrap();
+    let (repo, agent) = repo_with_left_behind_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+    let remove = |extra: &[&str]| {
+        let mut args = vec!["remove-worktree", "api/agent-a"];
+        args.extend_from_slice(extra);
+        isolated(cache.path(), base.path(), &args)
+    };
+
+    // A preview says what would go and what is left, and changes nothing.
+    let out = remove(&["--dry-run", "--json"]).assert().success();
+    let preview: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let line = preview["targets"][0]["worktrees"][0].as_str().unwrap();
+    assert!(line.contains("left alone"), "{line}");
+    assert!(line.contains("1 commit is on no remote"), "{line}");
+    assert!(agent.exists());
+
+    // One commit nobody pushed: left alone, reported as skipped, not as ok.
+    let out = remove(&["--yes", "--json"]).assert().success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(result["ok"], 0, "{result}");
+    assert_eq!(result["skipped"], 1, "{result}");
+    assert_eq!(result["failed"], 0, "{result}");
+    assert_eq!(result["results"][0]["skipped"], true);
+    assert!(agent.exists(), "an unpushed worktree must stay");
+
+    // Saved to the remote, it can go; its branch stays.
+    git(&agent, &["push", "-q", "-u", "origin", "worktree-agent-a"]);
+    let out = remove(&["--dry-run", "--json"]).assert().success();
+    let preview: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let line = preview["targets"][0]["worktrees"][0].as_str().unwrap();
+    assert!(line.contains("remove the folder"), "{line}");
+    assert!(agent.exists(), "a preview removes nothing");
+    let out = remove(&["--yes", "--json"]).assert().success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(result["ok"], 1, "{result}");
+    assert!(!agent.exists(), "the saved worktree should be gone");
+    let branches = StdCommand::new("git")
+        .current_dir(&repo)
+        .args(["branch", "--list", "worktree-agent-a"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains("worktree-agent-a"));
+}
+
+#[test]
+fn a_commit_that_only_skipped_a_worktree_is_not_counted_as_ok() {
+    let base = TempDir::new().unwrap();
+    let (_repo, agent) = repo_with_left_behind_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+    // A file the agent just wrote: its worktree may be in use, so it is left alone.
+    std::fs::write(agent.join("wip.txt"), "half done").unwrap();
+
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["commit", "-m", "wip", "api", "--yes"],
+    )
+    .assert()
+    .success();
+    let text = stdout_of(&out);
+    assert!(text.contains("left alone"), "{text}");
+    assert!(text.contains("nothing done"), "{text}");
+    assert!(!text.contains("1 of 1 ok"), "{text}");
+    assert!(agent.join("wip.txt").exists());
+
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["commit", "-m", "wip", "api", "--yes", "--json"],
+    )
+    .assert()
+    .success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(
+        (result["ok"].as_u64(), result["skipped"].as_u64()),
+        (Some(0), Some(1))
+    );
+    assert_eq!(result["results"][0]["ok"], false);
+    assert_eq!(result["results"][0]["skipped"], true);
+}
+
+#[test]
+fn overview_and_options_agree_about_work_waiting_in_a_worktree() {
+    let base = TempDir::new().unwrap();
+    let (_repo, _agent) = repo_with_left_behind_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+
+    let out = isolated(cache.path(), base.path(), &["overview", "--json"])
+        .assert()
+        .success();
+    let overview: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let step = overview["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "worktrees")
+        .expect("a worktrees step");
+    let guide = &step["guide"];
+    assert_eq!(guide["target"], "api/agent-a");
+
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["options", "api/agent-a", "--json"],
+    )
+    .assert()
+    .success();
+    let options: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(options["options"][0]["command"], guide["command"]);
+    assert_eq!(options["options"][0]["label"], step["label"]);
+
+    // The report a person reads names that same command.
+    let out = isolated(cache.path(), base.path(), &["overview", "--report"])
+        .assert()
+        .success();
+    let text = stdout_of(&out);
+    assert!(text.contains(guide["command"].as_str().unwrap()), "{text}");
+    // The old advice, a blanket push of every worktree, is gone.
+    assert!(!text.contains("--select worktree-work"), "{text}");
+}
+
+// ----- the save-and-remove chain, and guards that hold however a worktree is named -----
+
+/// Make `file` look as if it was last written `secs_ago` seconds ago, which is
+/// what tells cohors an agent is no longer writing in its worktree.
+fn age_file(file: &Path, secs_ago: u64) {
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// `git` output, for the assertions that look at what really happened.
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = StdCommand::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .expect("failed to run git");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The JSON `cohors options <target> --json` prints.
+fn options_json(cache: &Path, root: &Path, target: &str) -> serde_json::Value {
+    let out = isolated(cache, root, &["options", target, "--json"])
+        .assert()
+        .success();
+    serde_json::from_str(&stdout_of(&out)).expect("JSON")
+}
+
+/// The kinds of option a report lists, in order.
+fn option_kinds(report: &serde_json::Value) -> Vec<String> {
+    report["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// An agent worktree `agent-a` holding one file that nobody has committed, last
+/// written an hour ago, in a repository that has a remote.
+fn repo_with_a_quiet_dirty_worktree(base: &Path) -> (PathBuf, PathBuf) {
+    let repo = repo_with_remote(base);
+    let agent = add_worktree(&repo, "agent-a");
+    std::fs::write(agent.join("wip.txt"), "unfinished").unwrap();
+    age_file(&agent.join("wip.txt"), 3600);
+    (repo, agent)
+}
+
+/// The chain `cohors options` offers as "save and remove" (commit, push, remove
+/// the worktree) has to be able to finish. It used to commit and push, and then
+/// the removal refused the very commit it had just made, because a worktree
+/// whose newest commit is under ten minutes old is held back. This runs the
+/// option's own command, step by step, exactly as it prints it.
+#[test]
+fn the_save_and_remove_chain_cohors_offers_ends_with_the_worktree_gone() {
+    let base = TempDir::new().unwrap();
+    let (repo, agent) = repo_with_a_quiet_dirty_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+
+    let report = options_json(cache.path(), base.path(), "api/agent-a");
+    assert_eq!(
+        option_kinds(&report),
+        ["save", "save_and_remove", "stash", "open"]
+    );
+    let chain = report["options"][1]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Only the removal says it follows its own commit.
+    let steps: Vec<&str> = chain.split(" && ").collect();
+    assert_eq!(steps.len(), 3, "{chain}");
+    assert!(steps[2].contains("--just-saved"), "{chain}");
+    assert!(!steps[0].contains("--just-saved") && !steps[1].contains("--just-saved"));
+
+    for step in &steps {
+        // `cohors commit -m '<message>' api/agent-a`: the person's message goes
+        // where the placeholder is.
+        let step = step.replace("'<message>'", "saved-by-the-chain");
+        let words: Vec<&str> = step.split_whitespace().collect();
+        assert_eq!(words[0], "cohors", "{step}");
+        let out = isolated(cache.path(), base.path(), &words[1..])
+            .assert()
+            .success();
+        let text = stdout_of(&out);
+        assert!(!text.contains("nothing done"), "{step}\n{text}");
+        assert!(!text.contains("left alone"), "{step}\n{text}");
+    }
+    assert!(
+        !agent.exists(),
+        "the chain committed and pushed, then left the worktree behind"
+    );
+    // Nothing was lost: the branch and its commit are on the repository and on the remote.
+    assert!(git_out(&repo, &["branch", "--list", "worktree-agent-a"]).contains("worktree-agent-a"));
+    let remote = base.path().join("origin.git");
+    let log = git_out(&remote, &["log", "--oneline", "worktree-agent-a"]);
+    assert!(log.contains("saved-by-the-chain"), "{log}");
+}
+
+/// `--just-saved` excuses a fresh commit and nothing else: a worktree that is
+/// dirty, or holds a commit that is on no remote, is still left alone.
+#[test]
+fn just_saved_does_not_excuse_unsaved_work() {
+    let base = TempDir::new().unwrap();
+    let (_repo, agent) = repo_with_a_quiet_dirty_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+    let remove = |extra: &[&str]| {
+        let mut args = vec!["remove-worktree", "api/agent-a"];
+        args.extend_from_slice(extra);
+        isolated(cache.path(), base.path(), &args)
+    };
+
+    // Dirty: left alone, flag or no flag.
+    for flag in [&[][..], &["--just-saved"][..]] {
+        let mut args = vec!["--yes", "--json"];
+        args.extend_from_slice(flag);
+        let out = remove(&args).assert().success();
+        let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+        assert_eq!(result["skipped"], 1, "{flag:?}: {result}");
+        assert_eq!(result["ok"], 0, "{flag:?}: {result}");
+        assert!(agent.exists(), "{flag:?}");
+    }
+    // Committed but never pushed: still left alone, and the reason is the commit
+    // that is on no remote, not the fresh one.
+    git(&agent, &["add", "."]);
+    git(&agent, &["commit", "-q", "-m", "saved but not pushed"]);
+    let out = remove(&["--yes", "--json", "--just-saved"])
+        .assert()
+        .success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(result["skipped"], 1, "{result}");
+    let message = result["results"][0]["message"].as_str().unwrap();
+    assert!(message.contains("on no remote"), "{message}");
+    assert!(agent.exists());
+}
+
+/// Naming one worktree (`api/agent-a`) must not turn it into a row that
+/// anything writes to under an agent's feet. With a file written seconds ago, or
+/// a change time that cannot be read, a commit or a stash leaves it alone, as
+/// they do when the worktree is reached through its repository.
+#[test]
+fn a_worktree_named_on_the_command_line_keeps_the_guard_against_writing_under_an_agent() {
+    let base = TempDir::new().unwrap();
+    let repo = repo_with_remote(base.path());
+    let agent = add_worktree(&repo, "agent-a");
+    let cache = TempDir::new().unwrap();
+    let run = |verb: &str| {
+        let args: Vec<&str> = match verb {
+            "commit" => vec![
+                "commit",
+                "-m",
+                "under its feet",
+                "api/agent-a",
+                "--yes",
+                "--json",
+            ],
+            _ => vec![verb, "api/agent-a", "--yes", "--json"],
+        };
+        let out = isolated(cache.path(), base.path(), &args)
+            .assert()
+            .success();
+        serde_json::from_str::<serde_json::Value>(&stdout_of(&out)).unwrap()
+    };
+    let newest_commit = || git_out(&agent, &["log", "-1", "--format=%H"]);
+    let before = newest_commit();
+
+    // A file the agent wrote a moment ago.
+    std::fs::write(agent.join("wip.txt"), "half done").unwrap();
+    // The options say wait; the verbs agree.
+    let report = options_json(cache.path(), base.path(), "api/agent-a");
+    assert_eq!(option_kinds(&report), ["wait", "open"]);
+    for verb in ["commit", "stash"] {
+        let result = run(verb);
+        assert_eq!(result["skipped"], 1, "{verb}: {result}");
+        assert_eq!(result["ok"], 0, "{verb}: {result}");
+        let message = result["results"][0]["message"].as_str().unwrap();
+        assert!(message.contains("left alone"), "{verb}: {message}");
+    }
+    assert!(agent.join("wip.txt").exists());
+    assert_eq!(newest_commit(), before, "nothing may be committed");
+    assert!(git_out(&agent, &["status", "--porcelain"]).contains("wip.txt"));
+    assert_eq!(git_out(&agent, &["stash", "list"]), "");
+
+    // A change time nobody can read (the only change is a deleted file) counts
+    // as recent too: fail closed.
+    std::fs::remove_file(agent.join("wip.txt")).unwrap();
+    std::fs::remove_file(agent.join("README.md")).unwrap();
+    for verb in ["commit", "stash"] {
+        let result = run(verb);
+        assert_eq!(result["skipped"], 1, "{verb} of unknown age: {result}");
+    }
+    assert!(!agent.join("README.md").exists());
+    assert_eq!(newest_commit(), before);
+    assert_eq!(git_out(&agent, &["stash", "list"]), "");
+
+    // Quiet for an hour, it is the worktree's own to commit.
+    std::fs::write(agent.join("wip.txt"), "done").unwrap();
+    git(&agent, &["checkout", "-q", "--", "README.md"]);
+    age_file(&agent.join("wip.txt"), 3600);
+    let result = run("commit");
+    assert_eq!(result["ok"], 1, "{result}");
+    assert_ne!(newest_commit(), before);
+    assert_eq!(git_out(&agent, &["status", "--porcelain"]), "");
+}
+
+/// A merge that is paused in a worktree is someone's half-finished work, whether
+/// or not the worktree looks clean, and naming the worktree must not commit or
+/// stash it.
+#[test]
+fn a_merge_paused_in_a_named_worktree_is_left_alone() {
+    let base = TempDir::new().unwrap();
+    let (repo, agent) = repo_with_a_quiet_dirty_worktree(base.path());
+    let cache = TempDir::new().unwrap();
+    let marker = git_out(&agent, &["rev-parse", "--git-path", "MERGE_HEAD"]);
+    std::fs::write(
+        agent.join(marker.trim()),
+        "0000000000000000000000000000000000000000\n",
+    )
+    .unwrap();
+    let before = git_out(&agent, &["log", "-1", "--format=%H"]);
+    for args in [
+        vec!["commit", "-m", "x", "api/agent-a", "--yes", "--json"],
+        vec!["stash", "api/agent-a", "--yes", "--json"],
+    ] {
+        let out = isolated(cache.path(), base.path(), &args)
+            .assert()
+            .success();
+        let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+        assert_eq!(result["skipped"], 1, "{args:?}: {result}");
+        let message = result["results"][0]["message"].as_str().unwrap();
+        assert!(message.contains("a merge is in progress"), "{message}");
+    }
+    assert_eq!(git_out(&agent, &["log", "-1", "--format=%H"]), before);
+    assert!(agent.join("wip.txt").exists());
+    drop(repo);
+}
+
+/// One repository on its own: its worktrees are separate rows, and the
+/// repository's own row lists none. Every way of naming a worktree must still
+/// find it (it used to say "api has no linked worktrees").
+#[test]
+fn a_lone_repositorys_worktrees_are_found_by_options_and_removal() {
+    let base = TempDir::new().unwrap();
+    let (repo, agent) = repo_with_a_quiet_dirty_worktree(base.path());
+    let clean = add_worktree(&repo, "agent-b");
+    let cache = TempDir::new().unwrap();
+    // The root is the repository itself: a lone repository.
+    let root = repo.clone();
+
+    // `repo/worktree`, the worktree's own name, and its folder all find it.
+    // (The folder as cohors spells it: temp folders sit behind a symlink on macOS.)
+    let folder = agent.canonicalize().unwrap();
+    for target in ["api/agent-a", "agent-a", folder.to_str().unwrap()] {
+        let report = options_json(cache.path(), &root, target);
+        assert_eq!(report["target"], "api/agent-a", "{target}");
+        assert_eq!(report["worktree"], "agent-a", "{target}");
+        // Made under `.claude/worktrees/`: Claude Code's.
+        assert_eq!(report["maker"], "claude", "{target}");
+        // One file nobody committed, quiet for an hour: save it.
+        assert_eq!(report["state"], "1 uncommitted file", "{target}");
+        assert_eq!(
+            option_kinds(&report),
+            ["save", "save_and_remove", "stash", "open"],
+            "{target}"
+        );
+    }
+    // A file written a moment ago: the lone row is judged like any worktree.
+    let fresh = agent.join("just-now.txt");
+    std::fs::write(&fresh, "x").unwrap();
+    let report = options_json(cache.path(), &root, "api/agent-a");
+    assert_eq!(option_kinds(&report), ["wait", "open"]);
+    std::fs::remove_file(&fresh).unwrap();
+
+    // Naming a worktree for a removal finds it; the clean one would go, the
+    // dirty one is left, and a preview changes nothing.
+    let out = isolated(
+        cache.path(),
+        &root,
+        &["remove-worktree", "api/agent-b", "-n", "--json"],
+    )
+    .assert()
+    .success();
+    let preview: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let line = preview["targets"][0]["worktrees"][0].as_str().unwrap();
+    assert!(line.contains("remove the folder"), "{line}");
+    // The repository's name means its worktrees, not "no linked worktrees".
+    let out = isolated(
+        cache.path(),
+        &root,
+        &["remove-worktree", "api", "-n", "--json"],
+    )
+    .assert()
+    .success();
+    let preview: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let lines: Vec<String> = preview["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["worktrees"].as_array().unwrap().clone())
+        .map(|l| l.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("agent-b: remove the folder")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("agent-a: left alone, it has 1 uncommitted file")),
+        "{lines:?}"
+    );
+    assert!(
+        agent.exists() && clean.exists(),
+        "a preview removes nothing"
+    );
+
+    // The real removal takes the clean one only.
+    let out = isolated(
+        cache.path(),
+        &root,
+        &["remove-worktree", "api", "--yes", "--json"],
+    )
+    .assert()
+    .success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(result["ok"], 1, "{result}");
+    assert_eq!(result["skipped"], 1, "{result}");
+    assert!(!clean.exists(), "the clean worktree should be gone");
+    assert!(agent.exists(), "the dirty worktree must stay");
+}
+
+/// A worktree that is a row of a lone repository is written to only as a
+/// worktree: a commit on it by name leaves it alone while an agent may be
+/// writing there.
+#[test]
+fn a_lone_repositorys_worktree_row_is_never_committed_under_an_agent() {
+    let base = TempDir::new().unwrap();
+    let repo = repo_with_remote(base.path());
+    let agent = add_worktree(&repo, "agent-a");
+    std::fs::write(agent.join("wip.txt"), "half done").unwrap();
+    let cache = TempDir::new().unwrap();
+    let before = git_out(&agent, &["log", "-1", "--format=%H"]);
+
+    let out = isolated(
+        cache.path(),
+        &repo,
+        &["commit", "-m", "x", "agent-a", "--yes", "--json"],
+    )
+    .assert()
+    .success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    assert_eq!(result["skipped"], 1, "{result}");
+    assert_eq!(result["ok"], 0, "{result}");
+    assert_eq!(git_out(&agent, &["log", "-1", "--format=%H"]), before);
+    assert!(git_out(&agent, &["status", "--porcelain"]).contains("wip.txt"));
+}

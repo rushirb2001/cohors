@@ -67,6 +67,29 @@ pub fn overview(snapshots: &[RepoSnapshot], home: Option<&Path>, now: i64) -> Ov
     cohors_core::overview(snapshots, &bundle.entries, &bundle.board, now)
 }
 
+/// [`overview`] with the user's agent conversations read from `user_home`
+/// (where the agents keep their sessions), so what it says about work waiting
+/// in worktrees is what `cohors options` says about each one: a worktree an
+/// agent can be handed back is guided differently from one it cannot. The
+/// conversations are only read when some worktree holds work for them to be
+/// about. `None` reads none, as [`overview`] does.
+pub fn overview_with_sessions(
+    snapshots: &[RepoSnapshot],
+    home: Option<&Path>,
+    user_home: Option<&Path>,
+    now: i64,
+) -> Overview {
+    let bundle = launchpad_bundle(snapshots, home);
+    let sessions = crate::sessions_for_guidance(snapshots, user_home, now);
+    cohors_core::overview::overview_with_sessions(
+        snapshots,
+        &bundle.entries,
+        &bundle.board,
+        &sessions,
+        now,
+    )
+}
+
 /// Commits by `author_email` in `[since, until)` across the fleet.
 ///
 /// Each commit is tagged with the repository's *display name* (its alias when
