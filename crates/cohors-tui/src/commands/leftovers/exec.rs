@@ -681,11 +681,12 @@ mod tests {
     #[test]
     fn a_main_checkout_in_a_paused_merge_is_left_alone_by_a_commit_and_a_stash() {
         let f = fixture();
-        // The options come from a worktree that has a tracked edit and a new
-        // file, so both a save and a stash are offered; they are then aimed at
-        // the MAIN checkout (a "only on this laptop" row runs the same steps).
+        // The options come from a worktree that has a tracked edit and nothing
+        // else, so both a save and a stash are offered (a stash is not offered
+        // beside an untracked file, which it would leave behind); they are
+        // then aimed at the MAIN checkout (a "only on this laptop" row runs
+        // the same steps).
         std::fs::write(f.agent.join("a.txt"), "edited\n").unwrap();
-        std::fs::write(f.agent.join("new.txt"), "x\n").unwrap();
         let (item, save) = leftover_with(&f, OptionKind::Save);
         let stash = item
             .report

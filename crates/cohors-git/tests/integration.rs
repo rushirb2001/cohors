@@ -388,6 +388,8 @@ fn a_worktree_inside_the_repo_is_read_with_its_own_work() {
         Some("agent work")
     );
     assert!(found.holds_work() && !found.missing && !found.locked);
+    // A branch nobody has pushed tracks nothing: a push would publish it.
+    assert_eq!(found.upstream, None);
 
     // The main checkout is clean: the worktree's folder is not one of its
     // untracked files, though `git status` there lists it as one.
@@ -428,6 +430,96 @@ fn a_worktree_inside_the_repo_is_read_with_its_own_work() {
     let agent_a = snap.worktrees.iter().find(|w| w.name == "agent-a").unwrap();
     assert_eq!(agent_a.unpushed, 0);
     assert!(agent_a.holds_work(), "the file is still there");
+    // Pushed with `-u`, it tracks the remote branch, so the next push adds to
+    // it instead of publishing a new one.
+    assert_eq!(
+        agent_a.upstream.as_deref(),
+        Some("origin/worktree-agent-a"),
+        "{agent_a:?}"
+    );
+}
+
+/// With no remote at all every commit exists only on this machine, and the
+/// scan counts them; with a remote the count is left to the upstream.
+#[test]
+fn a_repository_with_no_remote_counts_the_commits_only_this_machine_has() {
+    let tmp = TempDir::new().unwrap();
+    let notes = tmp.path().join("notes");
+    init_repo_with_commit(&notes, "a.txt", "1", "first");
+    let snap = snapshot_repo(&repo_ref(&notes), COMMIT_TS);
+    assert_eq!(snap.remote_url, None);
+    assert_eq!(snap.local_commits, 1);
+    // Read fresh on every scan: a new commit is counted at once, even though
+    // the history fields behind the memo only move with the refs.
+    write(&notes, "b.txt", "2");
+    git(&notes, &["add", "."]);
+    git(&notes, &["commit", "-q", "-m", "second"]);
+    write(&notes, "c.txt", "3");
+    git(&notes, &["add", "."]);
+    git(&notes, &["commit", "-q", "-m", "third"]);
+    assert_eq!(snapshot_repo(&repo_ref(&notes), COMMIT_TS).local_commits, 3);
+
+    // A repository with a remote counts nothing here: its unpushed commits
+    // are counted against the upstream, and the field stays 0.
+    let remote_case = tmp.path().join("remote-case");
+    std::fs::create_dir_all(&remote_case).unwrap();
+    let with_remote = repo_with_remote(&remote_case);
+    assert_eq!(
+        snapshot_repo(&repo_ref(&with_remote), COMMIT_TS).local_commits,
+        0
+    );
+    // So does one that has nothing committed yet.
+    let empty = tmp.path().join("empty");
+    init_repo(&empty);
+    assert_eq!(snapshot_repo(&repo_ref(&empty), COMMIT_TS).local_commits, 0);
+}
+
+/// A linked worktree opened as a root of its own reports every commit its
+/// branch holds, not only the ones it added on top of the main checkout: with
+/// no remote, all of them exist only on this laptop.
+#[test]
+fn a_no_remote_worktree_opened_as_a_root_counts_every_commit_its_branch_holds() {
+    let tmp = TempDir::new().unwrap();
+    let main = tmp.path().join("notes");
+    init_repo_with_commit(&main, "a.txt", "1", "first");
+    for (file, message) in [
+        ("b.txt", "second"),
+        ("c.txt", "third"),
+        ("d.txt", "fourth"),
+        ("e.txt", "fifth"),
+    ] {
+        write(&main, file, "x");
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-q", "-m", message]);
+    }
+    let beside = tmp.path().join("notes-wt");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            beside.to_str().unwrap(),
+            "-b",
+            "wt-branch",
+        ],
+    );
+    write(&beside, "f.txt", "6");
+    git(&beside, &["add", "."]);
+    git(&beside, &["commit", "-q", "-m", "sixth"]);
+
+    // Opened as a root, the worktree is a row of its own: five commits came
+    // from the main checkout and one is its own, and all six are only here.
+    let snap = snapshot_repo(&repo_ref(&beside), COMMIT_TS);
+    assert_eq!(snap.remote_url, None);
+    assert!(
+        snap.linked.is_some(),
+        "a linked worktree is a row of its own"
+    );
+    assert_eq!(snap.local_commits, 6, "{snap:?}");
+
+    // The main checkout counts its own five, whatever sits beside it.
+    assert_eq!(snapshot_repo(&repo_ref(&main), COMMIT_TS).local_commits, 5);
 }
 
 #[test]

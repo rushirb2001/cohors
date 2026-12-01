@@ -1585,10 +1585,8 @@ fn the_save_and_remove_chain_cohors_offers_ends_with_the_worktree_gone() {
     let cache = TempDir::new().unwrap();
 
     let report = options_json(cache.path(), base.path(), "api/agent-a");
-    assert_eq!(
-        option_kinds(&report),
-        ["save", "save_and_remove", "stash", "open"]
-    );
+    // The one file is untracked, which a stash would leave behind: no stash.
+    assert_eq!(option_kinds(&report), ["save", "save_and_remove", "open"]);
     let chain = report["options"][1]["command"]
         .as_str()
         .unwrap()
@@ -1621,6 +1619,254 @@ fn the_save_and_remove_chain_cohors_offers_ends_with_the_worktree_gone() {
     let remote = base.path().join("origin.git");
     let log = git_out(&remote, &["log", "--oneline", "worktree-agent-a"]);
     assert!(log.contains("saved-by-the-chain"), "{log}");
+}
+
+/// `git` the way an agent did it `secs_ago` seconds ago: the commit is dated
+/// then, which is what makes a worktree's newest commit fresh (a minute) or
+/// old (an hour). (`git` above pins every date to 2021, an old commit.)
+fn git_ago(dir: &Path, args: &[&str], secs_ago: u64) {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - secs_ago;
+    let date = format!("@{at} +0000");
+    let out = StdCommand::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Dev")
+        .env("GIT_AUTHOR_EMAIL", "dev@example.com")
+        .env("GIT_COMMITTER_NAME", "Dev")
+        .env("GIT_COMMITTER_EMAIL", "dev@example.com")
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .expect("failed to run git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `payments/fix-login` as found running 0.9.12: a Claude worktree in `api`
+/// with 3 tracked files, one commit holding them that nobody has pushed (made
+/// `commit_ago` seconds ago by the agent), and an edit to each, written an hour
+/// ago and not committed.
+fn repo_with_a_dirty_worktree_and_an_agents_commit(
+    base: &Path,
+    commit_ago: u64,
+) -> (PathBuf, PathBuf) {
+    let repo = repo_with_remote(base);
+    let agent = add_worktree(&repo, "fix-login");
+    for file in ["login.rs", "session.rs", "redirect.rs"] {
+        std::fs::write(agent.join(file), "one").unwrap();
+    }
+    git_ago(&agent, &["add", "."], commit_ago);
+    git_ago(
+        &agent,
+        &["commit", "-q", "-m", "fix the login redirect"],
+        commit_ago,
+    );
+    for file in ["login.rs", "session.rs", "redirect.rs"] {
+        std::fs::write(agent.join(file), "two").unwrap();
+        age_file(&agent.join(file), 3600);
+    }
+    (repo, agent)
+}
+
+/// An agent that committed a minute ago may still be in its worktree, and the
+/// edits' file times (an hour old) say nothing about that. So a dirty worktree
+/// with a commit that fresh is not offered the removal in any form: the save is
+/// still on the list, and nothing offered takes the folder away.
+#[test]
+fn a_dirty_worktree_whose_agent_committed_a_minute_ago_is_not_offered_the_removal() {
+    let base = TempDir::new().unwrap();
+    let (_repo, agent) = repo_with_a_dirty_worktree_and_an_agents_commit(base.path(), 60);
+    let cache = TempDir::new().unwrap();
+
+    let report = options_json(cache.path(), base.path(), "api/fix-login");
+    assert_eq!(report["state"], "3 uncommitted files, 1 commit not pushed");
+    assert_eq!(option_kinds(&report), ["save", "stash", "open"]);
+    for option in report["options"].as_array().unwrap() {
+        let command = option["command"].as_str().unwrap();
+        assert!(!command.contains("remove-worktree"), "{command}");
+        assert_eq!(option["removes_files"], false, "{option}");
+    }
+    // The human-readable report agrees, and the folder is where it was.
+    let text = stdout_of(
+        &isolated(
+            cache.path(),
+            base.path(),
+            &["options", "api/fix-login", "--report"],
+        )
+        .assert()
+        .success(),
+    );
+    assert!(!text.contains("remove-worktree"), "{text}");
+    assert!(agent.exists());
+}
+
+/// The same worktree once the agent has gone quiet (its commit is an hour old):
+/// the approved row is save, save and remove, stash, open, and the chain it
+/// offers finishes with the worktree gone and nothing lost.
+#[test]
+fn a_dirty_worktree_whose_agent_has_gone_quiet_gets_save_and_remove_and_it_finishes() {
+    let base = TempDir::new().unwrap();
+    let (repo, agent) = repo_with_a_dirty_worktree_and_an_agents_commit(base.path(), 3600);
+    let cache = TempDir::new().unwrap();
+
+    let report = options_json(cache.path(), base.path(), "api/fix-login");
+    assert_eq!(report["state"], "3 uncommitted files, 1 commit not pushed");
+    assert_eq!(
+        option_kinds(&report),
+        ["save", "save_and_remove", "stash", "open"]
+    );
+    // Agreement: three files "are", and the push says what it adds to.
+    assert_eq!(
+        report["options"][0]["why"],
+        "3 uncommitted files in worktree fix-login are only on this disk; commit them and push the branch"
+    );
+    let chain = report["options"][1]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let steps: Vec<&str> = chain.split(" && ").collect();
+    assert_eq!(steps.len(), 3, "{chain}");
+    assert!(steps[2].contains("remove-worktree --just-saved"), "{chain}");
+
+    for step in &steps {
+        let step = step.replace("'<message>'", "saved-by-the-chain");
+        let words: Vec<&str> = step.split_whitespace().collect();
+        assert_eq!(words[0], "cohors", "{step}");
+        let out = isolated(cache.path(), base.path(), &words[1..])
+            .assert()
+            .success();
+        let text = stdout_of(&out);
+        assert!(!text.contains("left alone"), "{step}\n{text}");
+    }
+    assert!(!agent.exists(), "the chain left the worktree behind");
+    assert!(git_out(&repo, &["branch", "--list", "worktree-fix-login"]).contains("fix-login"));
+    let log = git_out(
+        &base.path().join("origin.git"),
+        &["log", "--oneline", "worktree-fix-login"],
+    );
+    assert!(
+        log.contains("saved-by-the-chain") && log.contains("fix the login redirect"),
+        "{log}"
+    );
+}
+
+/// A stash parks tracked changes only. `cohors options` offers it only when it
+/// would keep everything, and a stash asked for by name on a folder that holds
+/// untracked files says how many stayed, in the terminal and as JSON alike.
+#[test]
+fn a_stash_is_offered_only_when_it_keeps_everything_and_otherwise_says_what_stayed() {
+    let base = TempDir::new().unwrap();
+    let repo = repo_with_remote(base.path());
+    let agent = add_worktree(&repo, "agent-a");
+    // A tracked edit and an untracked file, both quiet for an hour.
+    std::fs::write(agent.join("README.md"), "edited").unwrap();
+    std::fs::write(agent.join("notes.txt"), "mine").unwrap();
+    age_file(&agent.join("README.md"), 3600);
+    age_file(&agent.join("notes.txt"), 3600);
+    let cache = TempDir::new().unwrap();
+
+    let report = options_json(cache.path(), base.path(), "api/agent-a");
+    assert_eq!(report["state"], "2 uncommitted files");
+    assert_eq!(option_kinds(&report), ["save", "save_and_remove", "open"]);
+    let text = stdout_of(
+        &isolated(
+            cache.path(),
+            base.path(),
+            &["options", "api/agent-a", "--report"],
+        )
+        .assert()
+        .success(),
+    );
+    assert!(!text.contains("cohors stash"), "{text}");
+
+    // Asked for by name anyway: it parks the edit, leaves the file, and says so.
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["stash", "api/agent-a", "--yes", "--json"],
+    )
+    .assert()
+    .success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let said = result["results"][0]["message"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("1 untracked file stayed where it was"),
+        "{result}"
+    );
+    assert!(agent.join("notes.txt").exists());
+
+    // With nothing untracked, a stash is on the list again.
+    std::fs::remove_file(agent.join("notes.txt")).unwrap();
+    std::fs::write(agent.join("README.md"), "edited again").unwrap();
+    age_file(&agent.join("README.md"), 3600);
+    let report = options_json(cache.path(), base.path(), "api/agent-a");
+    assert_eq!(
+        option_kinds(&report),
+        ["save", "save_and_remove", "stash", "open"]
+    );
+}
+
+/// The common layout: an agent's worktree lives inside the main checkout, under
+/// `.claude/worktrees/`, which git lists as one untracked entry there. That is
+/// another checkout, not a file, so the scan and `cohors options` do not count
+/// it (a tracked edit makes the stash safe to offer) and `cohors stash` must
+/// not claim an untracked file stayed behind. The two surfaces agree.
+#[test]
+fn a_main_checkout_holding_an_agents_worktree_is_stashed_without_a_false_untracked_note() {
+    let base = TempDir::new().unwrap();
+    let repo = repo_with_remote(base.path());
+    let agent = add_worktree(&repo, "agent-a");
+    std::fs::write(repo.join("README.md"), "edited").unwrap();
+    age_file(&repo.join("README.md"), 3600);
+    let cache = TempDir::new().unwrap();
+    // Git does list the nested checkout as an untracked entry of the main one.
+    assert!(
+        git_out(&repo, &["ls-files", "--others", "--exclude-standard"])
+            .contains(".claude/worktrees/agent-a/")
+    );
+
+    // One tracked edit and nothing untracked: the stash is on the list, and
+    // its step says none is left behind.
+    let report = options_json(cache.path(), base.path(), "api");
+    let kinds = option_kinds(&report);
+    assert!(kinds.contains(&"stash".to_string()), "{kinds:?}");
+    let stash = report["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "stash")
+        .unwrap();
+    assert!(
+        stash["steps"][0]["touches"]
+            .as_str()
+            .unwrap()
+            .contains("all tracked, so none is left behind"),
+        "{stash}"
+    );
+
+    // And running it says exactly that, without an untracked note.
+    let out = isolated(
+        cache.path(),
+        base.path(),
+        &["stash", "api", "--yes", "--json"],
+    )
+    .assert()
+    .success();
+    let result: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+    let said = result["results"][0]["message"].as_str().unwrap_or_default();
+    assert!(said.starts_with("stashed api"), "{result}");
+    assert!(!said.contains("untracked"), "{said}");
+    // The agent's folder was not touched.
+    assert!(agent.exists());
 }
 
 /// `--just-saved` excuses a fresh commit and nothing else: a worktree that is
@@ -1784,9 +2030,11 @@ fn a_lone_repositorys_worktrees_are_found_by_options_and_removal() {
         assert_eq!(report["maker"], "claude", "{target}");
         // One file nobody committed, quiet for an hour: save it.
         assert_eq!(report["state"], "1 uncommitted file", "{target}");
+        // The file is untracked, so a stash (tracked changes only) is not
+        // offered for it.
         assert_eq!(
             option_kinds(&report),
-            ["save", "save_and_remove", "stash", "open"],
+            ["save", "save_and_remove", "open"],
             "{target}"
         );
     }

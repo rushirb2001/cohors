@@ -63,6 +63,7 @@ fn snap(
         branches: Vec::new(),
         worktrees: Vec::new(),
         linked: None,
+        local_commits: 0,
     }
 }
 

@@ -1754,6 +1754,7 @@ mod tests {
                 touched: None,
                 locked: false,
                 missing: false,
+                upstream: None,
             };
         let mut s = snap("payments", "/code/payments");
         let mut gone = linked("gone", "/code/payments/wt/gone", 0, 0);

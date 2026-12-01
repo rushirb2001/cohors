@@ -666,6 +666,7 @@ mod tests {
             touched: None,
             locked: false,
             missing: false,
+            upstream: None,
         };
         let mut api = repo("/code/api");
         api.worktrees = vec![

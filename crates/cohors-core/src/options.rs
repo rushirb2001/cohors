@@ -287,6 +287,9 @@ impl<'a> Target<'a> {
         row.path = Some(wt.path.clone());
         row.branch = wt.branch.clone();
         row.upstream = None;
+        // The main checkout's count of the commits its branch holds is not
+        // this worktree's: it is on another branch, and not known here.
+        row.local_commits = 0;
         row.worktree = wt.status;
         row.stash_count = 0;
         row.stash_latest = None;
@@ -494,6 +497,21 @@ struct Facts<'a> {
     operation: Option<RepoOperation>,
     /// Commits that exist on no remote, that a push would send.
     unsent: u32,
+    /// `unsent` is a real count. A main checkout's branch that was never
+    /// pushed has no upstream to count against, so its `unsent` is only "at
+    /// least one".
+    unsent_exact: bool,
+    /// Untracked files among the uncommitted ones. A stash parks tracked
+    /// changes only, so these are the files it would leave behind.
+    untracked: u32,
+    /// The remote branch it tracks (`origin/main`); `None` for a branch that
+    /// was never pushed.
+    upstream: Option<String>,
+    /// The checked-out branch has at least one commit.
+    has_commits: bool,
+    /// With no remote at all, how many commits the branch holds, every one of
+    /// them only on this machine (0: not known, as for a worktree).
+    local_commits: u32,
     /// The branch is checked out by name (a push or a commit has somewhere to go).
     on_branch: bool,
     has_remote: bool,
@@ -518,6 +536,11 @@ fn facts<'t>(target: &'t Target<'_>) -> Option<Facts<'t>> {
             conflicted: wt.status.has_conflicts(),
             operation: None,
             unsent: wt.unpushed,
+            unsent_exact: true,
+            untracked: wt.status.untracked,
+            upstream: wt.upstream.clone(),
+            has_commits: wt.last_commit.is_some(),
+            local_commits: 0,
             on_branch: matches!(wt.branch, Branch::Named(_)),
             has_remote,
             touched: wt.touched,
@@ -536,6 +559,11 @@ fn facts<'t>(target: &'t Target<'_>) -> Option<Facts<'t>> {
             unsent: repo.unpushed().max(u32::from(
                 crate::attention::is_unpublished(repo) && repo.last_commit.is_some(),
             )),
+            unsent_exact: repo.upstream.is_some(),
+            untracked: repo.worktree.untracked,
+            upstream: repo.upstream.as_ref().map(|u| u.name.clone()),
+            has_commits: repo.last_commit.is_some(),
+            local_commits: repo.local_commits,
             on_branch: matches!(repo.branch, Branch::Named(_)),
             has_remote,
             touched: None,
@@ -550,6 +578,44 @@ fn facts<'t>(target: &'t Target<'_>) -> Option<Facts<'t>> {
 /// `1 file` / `3 files`.
 fn count(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The verb that goes with a count: `1 file is`, `3 files are`. Every
+/// sentence the engine builds about a number of things takes its verb and its
+/// pronoun from here, so the counts agree with them everywhere.
+fn be(n: u32) -> &'static str {
+    if n == 1 { "is" } else { "are" }
+}
+
+/// `it` for one thing, `them` for several: `commit it`, `commit them`.
+fn them(n: u32) -> &'static str {
+    if n == 1 { "it" } else { "them" }
+}
+
+/// `1 minute` / `5 minutes` (a clock reading, so never negative).
+fn minutes(n: i64) -> String {
+    format!("{n} {}", if n == 1 { "minute" } else { "minutes" })
+}
+
+/// `1 commit` / `3 commits`, and `1000+ commits` at the cap, where a count
+/// stops being exact.
+fn commits_count(n: u32) -> String {
+    let words = count(n.min(crate::model::COMMIT_COUNT_CAP), "commit", "commits");
+    if n >= crate::model::COMMIT_COUNT_CAP {
+        words.replacen(' ', "+ ", 1)
+    } else {
+        words
+    }
+}
+
+/// `3 commits only on this laptop` for a repository with no remote and
+/// commits: the commits nothing else has. Without a count (a worktree, an old
+/// cache) it says so without a number.
+fn only_here(facts: &Facts<'_>) -> Option<String> {
+    (!facts.has_remote && facts.has_commits).then(|| match facts.local_commits {
+        0 => "commits only on this laptop".to_string(),
+        n => format!("{} only on this laptop", commits_count(n)),
+    })
 }
 
 /// Words for where the work sits: `worktree agent-a` or `the main checkout`.
@@ -709,6 +775,7 @@ impl Ctx<'_> {
         let request = crate::handback::request(&crate::handback::Situation {
             files: self.facts.files,
             unpushed: self.facts.unsent,
+            unpushed_exact: self.facts.unsent_exact,
             branch: branch_name(self.target),
             repo: &self.target.repo.name,
             has_remote: self.facts.has_remote,
@@ -763,20 +830,39 @@ impl Ctx<'_> {
             .flags(true, false, false)
     }
 
-    fn push_step(&self) -> Draft {
-        let commits = if self.facts.unsent > 0 {
-            count(self.facts.unsent, "commit", "commits")
-        } else {
-            "the commits".to_string()
+    /// Send the commits. `after_commit` is for a chain that has just made a
+    /// commit of its own, which then goes too (`the new commit`).
+    ///
+    /// What the step says depends on where the branch stands: with an
+    /// upstream (`origin/main`) it adds commits to a branch the remote has,
+    /// and only without one is "published as a new branch" true. Both are the
+    /// same plain push, and nothing is forced either way.
+    fn push_step(&self, after_commit: bool) -> Draft {
+        let facts = self.facts;
+        let commits = match (after_commit, facts.unsent_exact, facts.unsent) {
+            (true, true, 0) => "the new commit".to_string(),
+            (true, true, n) => format!(
+                "{} (the new commit included)",
+                commits_count(n.saturating_add(1))
+            ),
+            (false, true, n) if n > 0 => commits_count(n),
+            // A branch never pushed has no upstream to count against: say
+            // "the commits" rather than a count that may be one too few.
+            _ => "the commits".to_string(),
+        };
+        let branch = branch_of(self.target);
+        let touches = match &facts.upstream {
+            Some(upstream) => {
+                // `origin/main` is branch `main` on remote `origin`.
+                let remote = upstream.split('/').next().unwrap_or("its remote");
+                format!("{commits} on {branch} to {remote} (nothing is forced)")
+            }
+            None => format!(
+                "{commits} on {branch}, published as a new branch on origin (nothing is forced)"
+            ),
         };
         Draft::new(OptionKind::Push, "Push the commits", "")
-            .step(
-                "push",
-                format!(
-                    "{commits} on {} to its remote (a new branch is published, nothing is forced)",
-                    branch_of(self.target)
-                ),
-            )
+            .step("push", touches)
             .command(Cmd::one(&["push", self.addr()]))
             .flags(true, true, false)
     }
@@ -788,6 +874,12 @@ impl Ctx<'_> {
     /// flag skips that one check and nothing else (see `RemoveOptions` in
     /// `cohors-actions`): a dirty, locked, unpushed or recently-written
     /// worktree is still left alone.
+    ///
+    /// It excuses the chain's own commit, not an agent's: `options` offers the
+    /// chain only when the newest commit was already ten minutes old before it
+    /// ran (see `recently_committed`), so an agent's fresh commit never
+    /// reaches the flag. (The TUI's leftovers screen checks the same thing
+    /// again when it runs the chain, by the commit's id.)
     fn remove_step(&self, just_saved: bool) -> Draft {
         // A worktree on no branch has no branch that stays to be mentioned.
         let branch_note = match self.target.worktree().map(|wt| &wt.branch) {
@@ -905,8 +997,8 @@ pub fn options(target: &Target<'_>, session: Option<&AgentSession>, now: i64) ->
         // be read may be a minute ago.
         let why = match facts.touched {
             Some(touched) => format!(
-                "files there changed {} minutes ago, so an agent may still be writing",
-                (now - touched).max(0) / 60
+                "files there changed {} ago, so an agent may still be writing",
+                minutes((now - touched).max(0) / 60)
             ),
             None => "when its files last changed is unknown, so an agent may still be writing"
                 .to_string(),
@@ -916,8 +1008,8 @@ pub fn options(target: &Target<'_>, session: Option<&AgentSession>, now: i64) ->
                 OptionKind::Wait,
                 "Wait",
                 format!(
-                    "{why}; look again once it has been quiet for {} minutes",
-                    ACTIVE_WORKTREE_SECS / 60
+                    "{why}; look again once it has been quiet for {}",
+                    minutes(ACTIVE_WORKTREE_SECS / 60)
                 ),
             )
             .step("wait", format!("leave {} alone", place(target)))
@@ -929,8 +1021,10 @@ pub fn options(target: &Target<'_>, session: Option<&AgentSession>, now: i64) ->
         // saved as it is.
         let files = count(facts.files, "uncommitted file", "uncommitted files");
         let save_why = format!(
-            "{files} in {} are only on this disk; commit them and push the branch",
-            place(target)
+            "{files} in {} {} only on this disk; commit {} and push the branch",
+            place(target),
+            be(facts.files),
+            them(facts.files)
         );
         drafts.extend(cx.hand_back());
         drafts.push(cx.chain(
@@ -938,10 +1032,29 @@ pub fn options(target: &Target<'_>, session: Option<&AgentSession>, now: i64) ->
             "Save: commit and push",
             &save_why,
             cx.commit_step(),
-            cx.push_step(),
+            cx.push_step(true),
         ));
+        // Save and remove is on the approved table for a dirty worktree that
+        // has a remote, and it is held back while an agent may still be there,
+        // exactly as the removal of a clean worktree is (`recently_committed`).
+        //
+        // The files' change time is what the `Wait` branch above went by, but
+        // it only covers the uncommitted files: an agent that committed two
+        // minutes ago and has not touched the rest since leaves nothing else
+        // to show it is active, and the chain would then take its folder away.
+        // So a commit made in the last ten minutes holds the row back, whoever
+        // made it. (The chain's own commit is a different matter: the removal
+        // excuses exactly that one with `just_saved`, and checks the rest
+        // again when it runs: clean, pushed, not locked, no merge paused, no
+        // ignored file that exists nowhere else.)
         if worktree && !facts.locked && recently_committed(&facts, now).is_none() {
-            let save = cx.chain(OptionKind::Save, "", "", cx.commit_step(), cx.push_step());
+            let save = cx.chain(
+                OptionKind::Save,
+                "",
+                "",
+                cx.commit_step(),
+                cx.push_step(true),
+            );
             drafts.push(cx.chain(
                 OptionKind::SaveAndRemove,
                 "Save and remove the worktree",
@@ -952,49 +1065,84 @@ pub fn options(target: &Target<'_>, session: Option<&AgentSession>, now: i64) ->
                 cx.remove_step(true),
             ));
         }
-        drafts.push(
-            Draft::new(
-                OptionKind::Stash,
-                "Stash the changes",
-                "park the changes to tracked files in the stash; nothing is thrown away",
-            )
-            .step(
-                "stash",
-                format!("{files} in {} (tracked changes only)", place(target)),
-            )
-            .command(Cmd::one(&["stash", cx.addr()]))
-            .flags(true, false, false),
-        );
+        // A stash parks tracked changes and leaves untracked files where they
+        // are (`git stash push`), so it is offered only when it would keep
+        // everything: with an untracked file in the way, the person would
+        // think the work was parked while some of it still sat in the folder.
+        // (Commit, which takes every file, is the way to keep those.)
+        if facts.untracked == 0 {
+            drafts.push(
+                Draft::new(
+                    OptionKind::Stash,
+                    "Stash the changes",
+                    "park the changes in the stash; nothing is thrown away",
+                )
+                .step(
+                    "stash",
+                    format!(
+                        "{files} in {} (all tracked, so none is left behind)",
+                        place(target)
+                    ),
+                )
+                .command(Cmd::one(&["stash", cx.addr()]))
+                .flags(true, false, false),
+            );
+        }
         drafts.push(cx.open("look at the changes first"));
     } else if !facts.has_remote {
         // Nothing to push to: the work can only be committed, here.
         if dirty {
             let mut commit = cx.commit_step();
             commit.why = format!(
-                "{} in {} are uncommitted and this repository has no remote, so a commit is as far as it goes",
+                "{} in {} {} uncommitted and this repository has no remote, so a commit is as far as it goes",
                 count(facts.files, "file", "files"),
-                place(target)
+                place(target),
+                be(facts.files)
             );
             drafts.push(commit);
         }
         drafts.extend(cx.hand_back());
         drafts.push(cx.open(if dirty {
-            "look at the changes first"
+            "look at the changes first".to_string()
+        } else if let Some(here) = only_here(&facts) {
+            // The commits exist nowhere else: point at the way out. With no
+            // count (a worktree, an old cache) it is the plural that is meant.
+            let them = them(if facts.local_commits == 0 {
+                2
+            } else {
+                facts.local_commits
+            });
+            format!(
+                "{here}, so one lost disk loses {them}; add a remote (git remote add origin <url>) and push to back {them} up"
+            )
         } else {
             "this repository has no remote, so nothing here can be pushed or removed safely"
+                .to_string()
         }));
     } else if facts.unsent > 0 {
         // Clean, but commits that are on no remote.
-        let commits = count(facts.unsent, "commit", "commits");
-        let mut push = cx.push_step();
-        push.why = format!("{commits} in {} are on no remote yet", place(target));
+        let mut push = cx.push_step(false);
+        push.why = if facts.unsent_exact {
+            format!(
+                "{} in {} {} on no remote yet",
+                count(facts.unsent, "commit", "commits"),
+                place(target),
+                be(facts.unsent)
+            )
+        } else {
+            // No upstream to count against: the number would be a guess.
+            format!(
+                "the commits in {} are on no remote yet (the branch was never pushed)",
+                place(target)
+            )
+        };
         drafts.push(push);
         if worktree && !facts.locked && recently_committed(&facts, now).is_none() {
             drafts.push(cx.chain(
                 OptionKind::PushAndRemove,
                 "Push, then remove the worktree",
                 "send the commits to the remote, then the worktree has nothing left to hold",
-                cx.push_step(),
+                cx.push_step(false),
                 cx.remove_step(false),
             ));
         }
@@ -1002,13 +1150,14 @@ pub fn options(target: &Target<'_>, session: Option<&AgentSession>, now: i64) ->
         drafts.push(cx.open("look at the commits first"));
     } else if worktree && !facts.locked {
         // Nothing left that a remote does not have.
-        if let Some(minutes) = recently_committed(&facts, now) {
+        if let Some(minutes_ago) = recently_committed(&facts, now) {
             drafts.push(
                 Draft::new(
                     OptionKind::Wait,
                     "Wait",
                     format!(
-                        "its last commit was {minutes} minutes ago, so an agent may still be working in it"
+                        "its last commit was {} ago, so an agent may still be working in it",
+                        minutes(minutes_ago)
                     ),
                 )
                 .step("wait", format!("leave {} alone", place(target)))
@@ -1061,10 +1210,14 @@ pub fn state_line(target: &Target<'_>) -> String {
         parts.push(count(facts.files, "uncommitted file", "uncommitted files"));
     }
     if facts.unsent > 0 {
-        parts.push(format!(
-            "{} not pushed",
-            count(facts.unsent, "commit", "commits")
-        ));
+        parts.push(if facts.unsent_exact {
+            format!("{} not pushed", count(facts.unsent, "commit", "commits"))
+        } else {
+            // A branch never pushed has no upstream to count against, so its
+            // count is only "at least one": say so without a number, as the
+            // push step and the why do, rather than a count that is too low.
+            "commits not pushed (the branch was never pushed)".to_string()
+        });
     }
     if facts.conflicted {
         parts.push("conflicts".to_string());
@@ -1072,6 +1225,9 @@ pub fn state_line(target: &Target<'_>) -> String {
     if let Some(op) = facts.operation {
         parts.push(format!("a {} in progress", op.label()));
     }
+    // With no remote there is nowhere to push to and nothing else has the
+    // commits, so say that instead of "nothing left to save".
+    parts.extend(only_here(&facts));
     if !facts.has_remote {
         parts.push("no remote".to_string());
     }
@@ -1264,6 +1420,7 @@ mod tests {
             touched: touched_ago.map(|ago| NOW - ago),
             locked: false,
             missing: false,
+            upstream: None,
         }
     }
 
@@ -2018,8 +2175,12 @@ mod tests {
 
     #[test]
     fn a_worktree_as_a_row_carries_its_own_state_and_belongs_to_its_main() {
-        let main = repo(true, vec![wt(3, 2, Some(2 * HOUR), DAY)]);
+        let mut main = repo(true, vec![wt(3, 2, Some(2 * HOUR), DAY)]);
+        // The main checkout's count of what its own branch holds is not the
+        // worktree's, so the row never inherits it.
+        main.local_commits = 9;
         let row = Target::linked(&main, &main.worktrees[0]).as_row();
+        assert_eq!(row.local_commits, 0);
         assert_eq!(row.worktree.total(), 3);
         assert_eq!(row.unpushed(), 2);
         // What the write layer needs to leave an agent's files alone rides
@@ -2251,5 +2412,637 @@ mod tests {
         let o = for_wt(true, w, None);
         assert_eq!(o[0].command, "cohors remove-worktree 'api/my wt'");
         assert_eq!(o[0].args, ["remove-worktree", "api/my wt"]);
+    }
+
+    // ---- counts agree with their nouns ------------------------------------
+
+    /// Every sentence the engine builds about a number of things takes its
+    /// verb and pronoun from that number: one is "is" and "it", the rest "are"
+    /// and "them".
+    #[test]
+    fn counts_agree_with_their_nouns() {
+        // Uncommitted files, saved.
+        let one = for_wt(true, wt(1, 0, Some(2 * HOUR), DAY), None);
+        assert_eq!(
+            one[0].why,
+            "1 uncommitted file in worktree agent-a is only on this disk; commit it and push the branch"
+        );
+        let many = for_wt(true, wt(3, 0, Some(2 * HOUR), DAY), None);
+        assert_eq!(
+            many[0].why,
+            "3 uncommitted files in worktree agent-a are only on this disk; commit them and push the branch"
+        );
+        // The same, for a main checkout (its own place words).
+        let mut r = repo(true, Vec::new());
+        r.worktree.modified = 1;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            options(&target, None, NOW)[0].why,
+            "1 uncommitted file in the main checkout of api is only on this disk; commit it and push the branch"
+        );
+        // Commits on no remote.
+        assert_eq!(
+            for_wt(true, wt(0, 1, None, DAY), None)[0].why,
+            "1 commit in worktree agent-a is on no remote yet"
+        );
+        assert_eq!(
+            for_wt(true, wt(0, 2, None, DAY), None)[0].why,
+            "2 commits in worktree agent-a are on no remote yet"
+        );
+        // Files and no remote at all.
+        assert_eq!(
+            for_wt(false, wt(1, 0, Some(2 * HOUR), DAY), None)[0].why,
+            "1 file in worktree agent-a is uncommitted and this repository has no remote, so a commit is as far as it goes"
+        );
+        assert_eq!(
+            for_wt(false, wt(4, 0, Some(2 * HOUR), DAY), None)[0].why,
+            "4 files in worktree agent-a are uncommitted and this repository has no remote, so a commit is as far as it goes"
+        );
+    }
+
+    /// Minutes are counted like everything else: "1 minute", "2 minutes".
+    #[test]
+    fn minutes_agree_with_their_noun_in_a_wait() {
+        let why = |touched_ago: i64| {
+            for_wt(true, wt(3, 0, Some(touched_ago), DAY), None)[0]
+                .why
+                .clone()
+        };
+        assert!(why(60).contains("changed 1 minute ago"), "{}", why(60));
+        assert!(why(120).contains("changed 2 minutes ago"), "{}", why(120));
+        assert!(why(30).contains("changed 0 minutes ago"), "{}", why(30));
+        assert!(why(60).contains("quiet for 10 minutes"), "{}", why(60));
+        let fresh = |commit_ago: i64| {
+            for_wt(true, wt(0, 0, None, commit_ago), None)[0]
+                .why
+                .clone()
+        };
+        assert!(
+            fresh(60).contains("last commit was 1 minute ago"),
+            "{}",
+            fresh(60)
+        );
+        assert!(
+            fresh(180).contains("last commit was 3 minutes ago"),
+            "{}",
+            fresh(180)
+        );
+    }
+
+    /// Across every state with a count in it, no sentence the engine writes
+    /// puts a one with a plural noun or a plural verb.
+    #[test]
+    fn no_text_anywhere_pairs_a_one_with_a_plural() {
+        let s = claude_session();
+        let forbidden = [
+            "1 commits",
+            "1 files",
+            "1 uncommitted files",
+            "1 minutes",
+            "1 untracked files",
+            "1 commit are",
+            "1 file are",
+            "1 uncommitted file are",
+        ];
+        for remote in [true, false] {
+            for files in [0, 1, 2] {
+                for unpushed in [0, 1, 2] {
+                    for touched in [Some(60), Some(2 * HOUR)] {
+                        for session in [None, Some(&s)] {
+                            let o = for_wt(remote, wt(files, unpushed, touched, DAY), session);
+                            for option in &o {
+                                let mut text = vec![option.why.clone(), option.label.clone()];
+                                text.extend(option.steps.iter().map(|s| s.touches.clone()));
+                                for t in text {
+                                    for bad in forbidden {
+                                        assert!(!t.contains(bad), "`{bad}` in `{t}`");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- the save-and-remove row of the approved table --------------------
+
+    /// A dirty worktree with a remote and a newest commit that is not fresh
+    /// gets Save and remove: payments/fix-login as found has 3 uncommitted
+    /// files quiet for an hour and 1 commit on no remote. The chain makes a
+    /// newer commit itself and the removal excuses that one, but a commit an
+    /// agent made in the last ten minutes holds the row back (see the test
+    /// below), so these commits are older than that.
+    #[test]
+    fn save_and_remove_is_on_the_table_for_a_dirty_worktree_whose_agent_has_gone_quiet() {
+        let s = claude_session();
+        // Ten minutes exactly is no longer fresh (the window is "under ten").
+        for commit_ago in [ACTIVE_WORKTREE_SECS, HOUR, DAY] {
+            let with_session = for_wt(true, wt(3, 1, Some(HOUR), commit_ago), Some(&s));
+            check_shape(&with_session);
+            assert_eq!(
+                kinds(&with_session),
+                [
+                    OptionKind::HandBack,
+                    OptionKind::Save,
+                    OptionKind::SaveAndRemove,
+                    OptionKind::Stash,
+                    OptionKind::Open
+                ],
+                "commit made {commit_ago}s ago"
+            );
+            let without = for_wt(true, wt(3, 1, Some(HOUR), commit_ago), None);
+            assert_eq!(
+                kinds(&without),
+                [
+                    OptionKind::Save,
+                    OptionKind::SaveAndRemove,
+                    OptionKind::Stash,
+                    OptionKind::Open
+                ],
+                "commit made {commit_ago}s ago"
+            );
+        }
+        // The chain finishes: commit, push, then the removal that follows its
+        // own commit. Nothing in it is forced.
+        let o = for_wt(true, wt(3, 1, Some(HOUR), HOUR), None);
+        let both = o
+            .iter()
+            .find(|o| o.kind == OptionKind::SaveAndRemove)
+            .unwrap();
+        assert_eq!(
+            both.command,
+            "cohors commit -m '<message>' api/agent-a && cohors push api/agent-a && cohors remove-worktree --just-saved api/agent-a"
+        );
+        assert!(both.writes && both.touches_remote && both.removes_files);
+        assert!(!both.command.contains("--force"));
+    }
+
+    /// An agent that committed a minute or two ago may still be there: a dirty
+    /// worktree's file times only cover its uncommitted files, so that commit
+    /// is the one sign of it, and it holds Save and remove back exactly as it
+    /// holds back the removal of a clean worktree. The save itself is still
+    /// offered, and so is everything that does not take the folder away.
+    #[test]
+    fn a_commit_an_agent_made_in_the_last_ten_minutes_holds_back_save_and_remove() {
+        let s = claude_session();
+        for commit_ago in [60, 120, 9 * 60, ACTIVE_WORKTREE_SECS - 1] {
+            let with_session = for_wt(true, wt(3, 1, Some(HOUR), commit_ago), Some(&s));
+            check_shape(&with_session);
+            assert_eq!(
+                kinds(&with_session),
+                [
+                    OptionKind::HandBack,
+                    OptionKind::Save,
+                    OptionKind::Stash,
+                    OptionKind::Open
+                ],
+                "commit made {commit_ago}s ago"
+            );
+            let without = for_wt(true, wt(3, 1, Some(HOUR), commit_ago), None);
+            assert_eq!(
+                kinds(&without),
+                [OptionKind::Save, OptionKind::Stash, OptionKind::Open],
+                "commit made {commit_ago}s ago"
+            );
+            // Nothing offered takes the folder away or says it will.
+            assert!(
+                without
+                    .iter()
+                    .all(|o| !o.removes_files && !o.command.contains("remove-worktree")),
+                "{without:?}"
+            );
+        }
+        // The same worktree with a clean tree and a fresh commit is held back
+        // by the same rule, so the two cases agree.
+        let clean = for_wt(true, wt(0, 0, None, 60), None);
+        assert_eq!(kinds(&clean), [OptionKind::Wait, OptionKind::Open]);
+    }
+
+    /// The guards that kept it off the table before still do.
+    #[test]
+    fn save_and_remove_is_still_never_offered_where_a_removal_must_not_happen() {
+        // Locked: git will not remove it.
+        let mut locked = wt(3, 1, Some(HOUR), DAY);
+        locked.locked = true;
+        assert!(!kinds(&for_wt(true, locked, None)).contains(&OptionKind::SaveAndRemove),);
+        // No remote: nothing is backed up, so nothing is removed.
+        assert!(
+            !kinds(&for_wt(false, wt(3, 1, Some(HOUR), DAY), None))
+                .contains(&OptionKind::SaveAndRemove)
+        );
+        // An agent still writing: it waits.
+        let waiting = for_wt(true, wt(3, 1, Some(120), 120), None);
+        assert_eq!(kinds(&waiting), [OptionKind::Wait, OptionKind::Open]);
+        // A main checkout is never removed.
+        let mut r = repo(true, Vec::new());
+        r.worktree.modified = 3;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert!(!kinds(&options(&target, None, NOW)).contains(&OptionKind::SaveAndRemove));
+        // A clean worktree whose commit is two minutes old is still held back:
+        // with no files there is no change time, so the commit is the only
+        // sign of an agent being there.
+        let clean = for_wt(true, wt(0, 0, None, 120), None);
+        assert_eq!(kinds(&clean), [OptionKind::Wait, OptionKind::Open]);
+    }
+
+    // ---- what a push says -------------------------------------------------
+
+    /// A branch with an upstream is added to, and only a branch with none is
+    /// published as a new one.
+    #[test]
+    fn a_push_says_published_as_a_new_branch_only_without_an_upstream() {
+        // The main checkout, two commits ahead of origin/main.
+        let ahead = |n: u32| {
+            let mut r = repo(true, Vec::new());
+            r.upstream = Some(Upstream {
+                name: "origin/main".to_string(),
+                ahead: n,
+                behind: 0,
+            });
+            r
+        };
+        let r = ahead(2);
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        let o = options(&target, None, NOW);
+        assert_eq!(o[0].kind, OptionKind::Push);
+        assert_eq!(
+            o[0].steps[0].touches,
+            "2 commits on main to origin (nothing is forced)"
+        );
+        let r = ahead(1);
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            options(&target, None, NOW)[0].steps[0].touches,
+            "1 commit on main to origin (nothing is forced)"
+        );
+        // After a save, the commit the chain makes goes too.
+        let mut r = ahead(0);
+        r.worktree.modified = 2;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        let save = &options(&target, None, NOW)[0];
+        assert_eq!(save.kind, OptionKind::Save);
+        assert_eq!(
+            save.steps[1].touches,
+            "the new commit on main to origin (nothing is forced)"
+        );
+        let mut r = ahead(2);
+        r.worktree.modified = 2;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            options(&target, None, NOW)[0].steps[1].touches,
+            "3 commits (the new commit included) on main to origin (nothing is forced)"
+        );
+        // None of those publishes anything.
+        assert!(save.steps.iter().all(|s| !s.touches.contains("new branch")));
+
+        // A branch the remote has never seen is published, and the count is
+        // not guessed: there is no upstream to count against.
+        let mut r = repo(true, Vec::new());
+        r.upstream = None;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        let o = options(&target, None, NOW);
+        assert_eq!(o[0].kind, OptionKind::Push);
+        assert_eq!(
+            o[0].steps[0].touches,
+            "the commits on main, published as a new branch on origin (nothing is forced)"
+        );
+        assert!(
+            o[0].why.contains("the branch was never pushed"),
+            "{}",
+            o[0].why
+        );
+    }
+
+    /// A branch the remote has never seen has no upstream to count against, so
+    /// its `1` is only "at least one". Every sentence about it must agree: the
+    /// state line, the push step, the why and the hand-back's request all say
+    /// "the commits", never a number that understates the work.
+    #[test]
+    fn a_branch_never_pushed_is_never_given_a_guessed_commit_count_anywhere() {
+        // Five commits sit on `main`, a remote is set, and nothing was ever pushed.
+        let mut r = repo(true, Vec::new());
+        r.upstream = None;
+        r.last_commit = Some(CommitMeta {
+            short_id: "abc1234".to_string(),
+            author: "me".to_string(),
+            timestamp: NOW - DAY,
+            summary: "work".to_string(),
+        });
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        let session = claude_session();
+
+        let state = state_line(&target);
+        assert_eq!(state, "commits not pushed (the branch was never pushed)");
+        assert!(!state.contains('1'), "{state}");
+
+        let o = options(&target, Some(&session), NOW);
+        assert_eq!(o[0].kind, OptionKind::Push);
+        assert!(!o[0].why.contains('1'), "{}", o[0].why);
+        assert!(!o[0].steps[0].touches.contains('1'), "{:?}", o[0].steps);
+
+        let hand_back = o.iter().find(|o| o.kind == OptionKind::HandBack).unwrap();
+        let request = hand_back.request.as_deref().unwrap();
+        assert!(
+            request.starts_with("You left unpushed commits on main."),
+            "{request}"
+        );
+        assert!(!request.contains("1 unpushed"), "{request}");
+
+        // Dirty on top of that: the files are a real count, the commits are not.
+        r.worktree.modified = 2;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            state_line(&target),
+            "2 uncommitted files, commits not pushed (the branch was never pushed)"
+        );
+        let o = options(&target, Some(&session), NOW);
+        let hand_back = o.iter().find(|o| o.kind == OptionKind::HandBack).unwrap();
+        assert!(
+            hand_back
+                .request
+                .as_deref()
+                .unwrap()
+                .starts_with("You left 2 uncommitted files and unpushed commits on main."),
+            "{:?}",
+            hand_back.request
+        );
+
+        // With an upstream the count is exact and is said as one.
+        let mut ahead = repo(true, Vec::new());
+        ahead.upstream = Some(Upstream {
+            name: "origin/main".to_string(),
+            ahead: 1,
+            behind: 0,
+        });
+        let target = Target {
+            repo: &ahead,
+            worktree: None,
+        };
+        assert_eq!(state_line(&target), "1 commit not pushed");
+        let o = options(&target, Some(&session), NOW);
+        let hand_back = o.iter().find(|o| o.kind == OptionKind::HandBack).unwrap();
+        assert!(
+            hand_back
+                .request
+                .as_deref()
+                .unwrap()
+                .starts_with("You left 1 unpushed commit on main."),
+            "{:?}",
+            hand_back.request
+        );
+    }
+
+    /// A worktree's branch is judged the same way, by the upstream the scan
+    /// found for it.
+    #[test]
+    fn a_worktrees_push_follows_its_own_upstream() {
+        // Never pushed (an agent's branch, as found): published as new.
+        let o = for_wt(true, wt(0, 2, None, DAY), None);
+        assert_eq!(
+            o[0].steps[0].touches,
+            "2 commits on worktree-agent-a, published as a new branch on origin (nothing is forced)"
+        );
+        // Pushed before with `-u`, and two commits on top since.
+        let mut tracked = wt(0, 2, None, DAY);
+        tracked.upstream = Some("origin/worktree-agent-a".to_string());
+        let o = for_wt(true, tracked.clone(), None);
+        assert_eq!(
+            o[0].steps[0].touches,
+            "2 commits on worktree-agent-a to origin (nothing is forced)"
+        );
+        assert!(!o[0].steps[0].touches.contains("new branch"));
+        // The push-then-remove chain says the same about its push.
+        let both = o
+            .iter()
+            .find(|o| o.kind == OptionKind::PushAndRemove)
+            .unwrap();
+        assert_eq!(both.steps[0].touches, o[0].steps[0].touches);
+        // And a save counts the commit it makes.
+        let mut dirty = wt(3, 0, Some(2 * HOUR), DAY);
+        dirty.upstream = Some("origin/worktree-agent-a".to_string());
+        let o = for_wt(true, dirty, None);
+        assert_eq!(
+            o[0].steps[1].touches,
+            "the new commit on worktree-agent-a to origin (nothing is forced)"
+        );
+    }
+
+    // ---- what a stash would leave behind ----------------------------------
+
+    /// A stash parks tracked changes and leaves untracked files in the folder,
+    /// so it is offered only when it would keep everything.
+    #[test]
+    fn a_stash_is_offered_only_when_no_untracked_file_would_be_left_behind() {
+        // All tracked: offered, and it says all of it is kept.
+        let o = for_wt(true, wt(3, 0, Some(2 * HOUR), DAY), None);
+        let stash = o.iter().find(|o| o.kind == OptionKind::Stash).unwrap();
+        assert!(
+            stash.steps[0].touches.contains("all tracked"),
+            "{:?}",
+            stash.steps
+        );
+        // Tracked changes beside an untracked file: not offered.
+        let mut mixed = wt(3, 0, Some(2 * HOUR), DAY);
+        mixed.status.modified = 2;
+        mixed.status.untracked = 1;
+        let o = for_wt(true, mixed.clone(), None);
+        check_shape(&o);
+        assert_eq!(
+            kinds(&o),
+            [
+                OptionKind::Save,
+                OptionKind::SaveAndRemove,
+                OptionKind::Open
+            ]
+        );
+        // Mostly untracked: not offered either; with a session the hand-back
+        // and the save, which takes every file, remain.
+        let mut mostly = wt(0, 0, Some(2 * HOUR), DAY);
+        mostly.status.modified = 1;
+        mostly.status.untracked = 5;
+        let s = claude_session();
+        let o = for_wt(true, mostly, Some(&s));
+        assert_eq!(
+            kinds(&o),
+            [
+                OptionKind::HandBack,
+                OptionKind::Save,
+                OptionKind::SaveAndRemove,
+                OptionKind::Open
+            ]
+        );
+        assert!(o.iter().all(|o| !o.command.contains("cohors stash")));
+        // Staged changes are tracked: they are parked whole.
+        let mut staged = wt(0, 0, Some(2 * HOUR), DAY);
+        staged.status.staged = 2;
+        assert!(kinds(&for_wt(true, staged, None)).contains(&OptionKind::Stash));
+        // The main checkout is held to the same rule.
+        let mut r = repo(true, Vec::new());
+        r.worktree.modified = 2;
+        r.worktree.untracked = 1;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            kinds(&options(&target, None, NOW)),
+            [OptionKind::Save, OptionKind::Open]
+        );
+        r.worktree.untracked = 0;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            kinds(&options(&target, None, NOW)),
+            [OptionKind::Save, OptionKind::Stash, OptionKind::Open]
+        );
+    }
+
+    // ---- commits only this laptop has -------------------------------------
+
+    /// A repository with commits and no remote holds work that exists only on
+    /// this laptop. It is said so, and the way out is named.
+    #[test]
+    fn commits_with_no_remote_are_said_to_be_only_on_this_laptop() {
+        let mut r = repo(false, Vec::new());
+        r.local_commits = 1;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            state_line(&target),
+            "1 commit only on this laptop, no remote"
+        );
+        let o = options(&target, None, NOW);
+        check_shape(&o);
+        assert_eq!(kinds(&o), [OptionKind::Open]);
+        assert!(
+            o[0].why.starts_with("1 commit only on this laptop"),
+            "{}",
+            o[0].why
+        );
+        assert!(o[0].why.contains("add a remote"), "{}", o[0].why);
+        assert!(
+            !o[0].why.contains("nothing here can be pushed"),
+            "{}",
+            o[0].why
+        );
+        // One commit is "it"; several, or an unknown number, are "them".
+        assert!(
+            o[0].why.contains("loses it") && o[0].why.contains("back it up"),
+            "{}",
+            o[0].why
+        );
+        // Several, clean.
+        r.local_commits = 5;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        let several = &options(&target, None, NOW)[0].why;
+        assert!(
+            several.starts_with("5 commits only on this laptop")
+                && several.contains("loses them")
+                && several.contains("back them up"),
+            "{several}"
+        );
+        // Several, with files beside them.
+        r.worktree.modified = 2;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            state_line(&target),
+            "2 uncommitted files, 5 commits only on this laptop, no remote"
+        );
+        assert_eq!(
+            kinds(&options(&target, None, NOW)),
+            [OptionKind::Commit, OptionKind::Open]
+        );
+        // A count not known (an old cache, a worktree) still says where they are.
+        r.local_commits = 0;
+        r.worktree.modified = 0;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            state_line(&target),
+            "commits only on this laptop, no remote"
+        );
+        // A long history is read as at least this many.
+        r.local_commits = crate::model::COMMIT_COUNT_CAP;
+        let target = Target {
+            repo: &r,
+            worktree: None,
+        };
+        assert_eq!(
+            state_line(&target),
+            "1000+ commits only on this laptop, no remote"
+        );
+    }
+
+    /// No commits yet is not "only on this laptop", and a remote changes
+    /// nothing about a repository that has one.
+    #[test]
+    fn nothing_committed_or_a_remote_leaves_the_state_as_it_was() {
+        let mut empty = repo(false, Vec::new());
+        empty.last_commit = None;
+        empty.branch = Branch::Unborn;
+        let target = Target {
+            repo: &empty,
+            worktree: None,
+        };
+        assert_eq!(state_line(&target), "nothing left to save, no remote");
+        let backed_up = repo(true, Vec::new());
+        let target = Target {
+            repo: &backed_up,
+            worktree: None,
+        };
+        assert_eq!(state_line(&target), "nothing left to save");
+    }
+
+    /// A worktree of a repository with no remote cannot say how many commits
+    /// it holds, but it does not call them saved.
+    #[test]
+    fn a_worktree_of_a_repository_with_no_remote_says_its_commits_are_only_here() {
+        let r = repo(false, vec![wt(0, 0, None, DAY)]);
+        let target = Target::linked(&r, &r.worktrees[0]);
+        assert_eq!(
+            state_line(&target),
+            "commits only on this laptop, no remote"
+        );
     }
 }

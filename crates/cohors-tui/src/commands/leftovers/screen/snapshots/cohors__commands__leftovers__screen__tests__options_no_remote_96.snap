@@ -6,7 +6,7 @@ expression: "plain(&s, 96)"
 │                                                                                              │
 │   ▤ Options                                                                      2 choices   │
 │   scratch  main  3w                                                                          │
-│   2 uncommitted files, no remote                                                             │
+│   2 uncommitted files, commits only on this laptop, no remote                                │
 │   ▸ 1  Commit the files  recommended                                                         │
 │        2 files in the main checkout of scratch are uncommitted and this repository has no    │
 │        remote, so a commit is as far as it goes                                              │

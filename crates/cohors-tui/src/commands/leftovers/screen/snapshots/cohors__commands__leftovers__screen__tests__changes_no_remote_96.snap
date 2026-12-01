@@ -6,7 +6,7 @@ expression: "plain(&s, 96)"
 │                                                                                              │
 │   ▤ Changes                                                                                  │
 │   scratch  main  3w                                                                          │
-│   2 uncommitted files, no remote                                                             │
+│   2 uncommitted files, commits only on this laptop, no remote                                │
 │                                                                                              │
 │   Commits only on this laptop  14                                                            │
 │     a1b2c3d  feat(cart): drawer skeleton and open/close state                            3h  │

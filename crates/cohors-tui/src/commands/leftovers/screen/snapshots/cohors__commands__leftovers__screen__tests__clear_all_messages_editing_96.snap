@@ -10,12 +10,12 @@ expression: "plain(&s, 96)"
 │   Will run                                                                                   │
 │   api/pay  Save: commit and push                                                             │
 │     1 commit          1 uncommitted file in worktree pay, on pay                             │
-│     2 push            2 commits on pay to its remote (a new branch is published, nothing is  │
-│                       forced)                                                                │
+│     2 push            3 commits (the new commit included) on pay, published as a new branch  │
+│                       on origin (nothing is forced)                                          │
 │       message         feat(cart): update 2 files                                             │
 │   api/cart  Save: commit and push                                                            │
 │     1 commit          3 uncommitted files in worktree cart, on cart                          │
-│     2 push            the commits on cart to its remote (a new branch is published, nothing  │
+│     2 push            the new commit on cart, published as a new branch on origin (nothing   │
 │                       is forced)                                                             │
 │     ▸ message         feat(cart): update 2 files▏                                            │
 │                                                                                              │

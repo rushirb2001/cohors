@@ -13,7 +13,7 @@ use cohors_core::options::TargetError;
 
 use super::{
     ExitCode, bold, brand, dim, masthead, now_secs, reads, report_on_a_pipe, wants_color,
-    wants_report, wrap,
+    wants_report, wrap_whole,
 };
 use crate::cli::Cli;
 use crate::ui::text::safe;
@@ -71,14 +71,33 @@ pub(super) fn load(cli: &Cli, target: &str) -> Result<OptionsReport> {
     }
 }
 
+/// How far a step's continuation lines are pushed in, so a long step reads as
+/// one item under its number (`1. push: ...` and then the rest under `push`).
+const HANG: usize = 3;
+
 /// `text` as lines of an option's text column, broken between words to fit
-/// `width` (`None`: whole).
-fn lines(text: &str, width: Option<usize>) -> Vec<String> {
+/// `width` (`None`: whole). A word wider than the column (a folder) is never
+/// cut: it stands on a line of its own, whole, because a clipped path is a
+/// path nobody can use. `hang` columns of every line after the first are left
+/// blank.
+fn lines(text: &str, width: Option<usize>, hang: usize) -> Vec<String> {
     let text = safe(text);
-    match width.map(|w| w.saturating_sub(INDENT + 1)) {
-        Some(room) if text.chars().count() > room => wrap(&text, room),
+    let wrapped = match width.map(|w| w.saturating_sub(INDENT + 1 + hang)) {
+        Some(room) if text.chars().count() > room => wrap_whole(&text, room),
         _ => vec![text],
-    }
+    };
+    let blank = " ".repeat(hang);
+    wrapped
+        .into_iter()
+        .enumerate()
+        .map(|(i, line)| {
+            if i == 0 {
+                line
+            } else {
+                format!("{blank}{line}")
+            }
+        })
+        .collect()
 }
 
 /// The report: a heading naming the checkout and what it holds, then each
@@ -116,19 +135,23 @@ pub fn render(report: &OptionsReport, width: Option<usize>, color: bool) -> Stri
             bold(color, &format!("{:>2}", i + 1)),
             bold(color, &safe(&option.label)),
         ));
-        for line in lines(&option.why, width) {
+        for line in lines(&option.why, width, 0) {
             out.push_str(&format!("{pad}{}\n", dim(color, &line)));
         }
         for (n, step) in option.steps.iter().enumerate() {
             let text = format!("{}. {}: {}", n + 1, step.verb, step.touches);
-            for line in lines(&text, width) {
+            for line in lines(&text, width, HANG) {
                 out.push_str(&format!("{pad}{}\n", dim(color, &line)));
             }
         }
         // The commit message cohors drafted, for an option that commits. The
         // command's `<message>` is the person's to fill in: this is a start.
         if let Some(message) = &option.message {
-            for line in lines(&format!("message drafted from the work: {message}"), width) {
+            for line in lines(
+                &format!("message drafted from the work: {message}"),
+                width,
+                0,
+            ) {
                 out.push_str(&format!("{pad}{}\n", dim(color, &line)));
             }
         }
@@ -144,7 +167,7 @@ pub fn render(report: &OptionsReport, width: Option<usize>, color: bool) -> Stri
             flags.push("deletes a folder");
         }
         if !flags.is_empty() {
-            for line in lines(&flags.join(", "), width) {
+            for line in lines(&flags.join(", "), width, 0) {
                 out.push_str(&format!("{pad}{}\n", dim(color, &line)));
             }
         }
@@ -166,6 +189,7 @@ pub fn render(report: &OptionsReport, width: Option<usize>, color: bool) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::look::{self, Look, Style};
 
     const NOW: i64 = 1_700_000_000;
 
@@ -270,6 +294,123 @@ mod tests {
         assert!(render(&r, None, false).contains("no folder on this machine"));
     }
 
+    /// A folder longer than the text column at 80 columns, as a worktree
+    /// kept deep inside a client's tree has.
+    const DEEP: &str = "/Users/someone/Work/clients/acme-payments-platform/services/billing/.claude/worktrees/fix-login-redirect-loop";
+
+    /// `web-app/empty-cart` (3 uncommitted files, quiet) with its folder
+    /// moved to [`DEEP`], and the same worktree made clean and pushed, so its
+    /// removal names the folder too.
+    fn deep_reports() -> Vec<OptionsReport> {
+        let mut dirty = cohors_core::demo::fleet(NOW);
+        let web = dirty.iter_mut().find(|r| r.name == "web-app").unwrap();
+        let wt = web
+            .worktrees
+            .iter_mut()
+            .find(|w| w.name == "empty-cart")
+            .unwrap();
+        wt.path = DEEP.into();
+        let mut clean = dirty.clone();
+        let web = clean.iter_mut().find(|r| r.name == "web-app").unwrap();
+        let wt = web
+            .worktrees
+            .iter_mut()
+            .find(|w| w.name == "empty-cart")
+            .unwrap();
+        wt.status = cohors_core::WorktreeStatus::default();
+        wt.unpushed = 0;
+        wt.unpushed_unique = 0;
+        wt.touched = None;
+        [&dirty, &clean]
+            .into_iter()
+            .map(|fleet| {
+                cohors_fleet::options_report(fleet, "web-app/empty-cart", None, NOW).unwrap()
+            })
+            .collect()
+    }
+
+    /// The report the way `run` lays it out for a terminal `columns` wide: the
+    /// look drawn to the shared width, the text wrapped to the same.
+    fn at(report: &OptionsReport, columns: usize) -> String {
+        let width = look::drawing_width(columns);
+        look::with(
+            Look {
+                style: Style::Panel,
+                ascii: true,
+                width,
+            },
+            || render(report, Some(width.max(40)), false),
+        )
+    }
+
+    /// At 80, 100 and 140 columns the report takes the terminal's width (as
+    /// the other reports do, up to the frame's widest), cuts nothing with an
+    /// ellipsis, keeps a folder whole, and never breaks a command: a command
+    /// or a folder wider than the page stands on a line of its own, unboxed,
+    /// for the terminal to wrap and a copy to take whole.
+    #[test]
+    fn the_report_fits_80_100_and_140_columns_and_cuts_nothing() {
+        for columns in [80, 100, 140] {
+            let drawn = look::drawing_width(columns);
+            for report in deep_reports() {
+                let text = at(&report, columns);
+                assert!(
+                    !text.contains('…') && !text.contains("..."),
+                    "{columns}: {text}"
+                );
+                // The folder is whole where it is named, and every command is.
+                assert!(text.contains(DEEP), "{columns}: {text}");
+                for option in &report.options {
+                    assert!(text.contains(&option.command), "{columns}: {text}");
+                }
+                for line in text.lines() {
+                    let wide = line.chars().count() > drawn;
+                    let one_token = line.split_whitespace().count() <= 1;
+                    let command = line.trim_start().starts_with("cohors ");
+                    assert!(
+                        !wide || one_token || command,
+                        "{columns} columns, {} wide, drawn to {drawn}: {line}",
+                        line.chars().count()
+                    );
+                }
+                // The frame is the terminal's width, not a fixed narrow one.
+                let rule = text
+                    .lines()
+                    .find(|l| l.trim_start().starts_with("--") && l.contains("cohors v"))
+                    .unwrap();
+                assert_eq!(rule.chars().count(), drawn, "{columns}: {rule}");
+            }
+        }
+    }
+
+    /// What each width looks like, so a change to the layout is seen and
+    /// reviewed rather than slipped in.
+    #[test]
+    fn snapshot_the_report_at_80_100_and_140_columns() {
+        let reports = deep_reports();
+        insta::assert_snapshot!("options_dirty_80", at(&reports[0], 80));
+        insta::assert_snapshot!("options_dirty_100", at(&reports[0], 100));
+        insta::assert_snapshot!("options_dirty_140", at(&reports[0], 140));
+        insta::assert_snapshot!("options_clean_80", at(&reports[1], 80));
+        insta::assert_snapshot!("options_clean_140", at(&reports[1], 140));
+    }
+
+    /// A step that runs to a second line is indented under its verb.
+    #[test]
+    fn a_long_step_continues_under_its_verb() {
+        let reports = deep_reports();
+        let text = at(&reports[0], 80);
+        let open = text
+            .lines()
+            .position(|l| l.contains("open: worktree empty-cart at"))
+            .expect("the open step");
+        let next = text.lines().nth(open + 1).unwrap();
+        assert!(
+            next.starts_with("        ") && next.trim() == DEEP,
+            "{next:?}"
+        );
+    }
+
     #[test]
     fn long_text_is_wrapped_but_the_command_is_not() {
         let r = report_for("web-app/empty-cart");
@@ -277,11 +418,13 @@ mod tests {
         for option in &r.options {
             assert!(text.contains(&option.command), "{}", option.label);
         }
-        // The text under each option fits the page; only a command may not.
+        // The text under each option fits the page; only a command, or a
+        // single word that is wider than the page (a folder, kept whole
+        // rather than cut), may not.
         assert!(
             text.lines()
                 .filter(|l| l.starts_with("     ") && !l.contains("cohors "))
-                .all(|l| l.chars().count() <= 48),
+                .all(|l| l.chars().count() <= 48 || l.split_whitespace().count() == 1),
             "{text}"
         );
     }

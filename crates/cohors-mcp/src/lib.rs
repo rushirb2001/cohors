@@ -2850,6 +2850,7 @@ mod tests {
             touched: None,
             locked: false,
             missing: false,
+            upstream: None,
         };
         let fleet = move || {
             let mut api = RepoSnapshot::errored(

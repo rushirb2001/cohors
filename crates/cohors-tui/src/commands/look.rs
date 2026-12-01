@@ -94,8 +94,15 @@ pub fn init(icons: cohors_config::IconMode) {
     set(Look {
         style,
         ascii,
-        width: super::term_width().min(MAX_WIDTH),
+        width: drawing_width(super::term_width()),
     });
+}
+
+/// The width rules and boxes are drawn to on a terminal `columns` wide: the
+/// terminal's, up to the widest a frame reads well at. Every report takes its
+/// width from here (through [`get`]), so none of them has a width of its own.
+pub fn drawing_width(columns: usize) -> usize {
+    columns.min(MAX_WIDTH)
 }
 
 /// Is the locale UTF-8? The first of `LC_ALL`, `LC_CTYPE`, `LANG` that is set

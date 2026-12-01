@@ -76,6 +76,7 @@ pub fn snapshot_repo(repo_ref: &RepoRef, now: i64) -> RepoSnapshot {
         branches: extras.branches,
         worktrees: extras.worktrees,
         linked: extras.linked,
+        local_commits: extras.local_commits,
     }
 }
 
@@ -148,6 +149,8 @@ struct Extras {
     branches: Vec<BranchInfo>,
     worktrees: Vec<LinkedWorktree>,
     linked: Option<cohors_core::LinkedRow>,
+    /// Commits on the checked-out branch when the repository has no remote.
+    local_commits: u32,
 }
 
 /// The history inputs a [`HistoryMemo`] is keyed on. If none of these moved,
@@ -276,6 +279,23 @@ fn git2_extras(path: &Utf8Path, now: i64) -> Extras {
     // for determinism) — a fork tracking only `upstream` still enriches and
     // still counts as backed-up for the attention layer.
     extras.remote_url = remote_url(&repo);
+
+    // With no remote at all, every commit on this branch exists only on this
+    // machine, and the options and the leftovers list say how many. Walked
+    // fresh (a thousand commits at most, and only for a repository nothing
+    // else backs up), so it never goes stale behind the history memo.
+    //
+    // Counted from the tip with nothing hidden: this is the number of commits
+    // the branch HOLDS, all of which exist only here. A linked worktree opened
+    // as a root must not hide its main checkout's head the way the unpushed
+    // counts do (those say what the worktree adds), or its row would read
+    // "1 commit" for a branch that holds six.
+    if extras.remote_url.is_none()
+        && extras.upstream.is_none()
+        && let Some(tip) = repo.head().ok().and_then(|head| head.target())
+    {
+        extras.local_commits = unpushed_commits(&repo, tip, None, &[]);
+    }
 
     // Local branches with per-branch sync + tip commit, current-first. Computed
     // fresh (not memoized): any branch's tip can move without HEAD's ref moving,
@@ -511,7 +531,7 @@ const MAX_WORKTREES: usize = 64;
 /// Where counting a worktree's unpushed commits stops. Past this the exact
 /// number tells nobody anything more.
 #[cfg(feature = "git2-fallback")]
-const UNPUSHED_CAP: usize = 1000;
+const UNPUSHED_CAP: usize = cohors_core::model::COMMIT_COUNT_CAP as usize;
 
 /// The repo's linked worktrees (`git worktree add`), wherever they are on
 /// disk, each with its own uncommitted and unpushed state (ADR-071).
@@ -681,6 +701,7 @@ fn linked_worktree(
             Ok(git2::WorktreeLockStatus::Locked(_))
         ),
         missing: false,
+        upstream: None,
     };
 
     // Git keeps listing a worktree after its folder is deleted, until
@@ -696,6 +717,11 @@ fn linked_worktree(
     if let Ok(head) = checkout.head() {
         let commit = head.peel_to_commit().ok();
         found.last_commit = commit.as_ref().map(crate::detail::commit_meta_of);
+        found.upstream = head
+            .shorthand()
+            .ok()
+            .filter(|_| head.is_branch())
+            .and_then(|branch| upstream_name(&checkout, branch));
         found.branch = match head.shorthand().ok().filter(|_| head.is_branch()) {
             Some(branch) => Branch::Named(branch.to_string()),
             None => Branch::Detached(
@@ -820,6 +846,15 @@ fn unpushed_commits(
     // nothing, and then every commit counts, which is the truth.
     let _ = walk.hide_glob("refs/remotes/*");
     walk.take(UNPUSHED_CAP).count() as u32
+}
+
+/// The remote branch the local branch `branch` tracks (`origin/fix-login`),
+/// or `None` when it tracks nothing (never pushed, or its upstream is gone).
+#[cfg(feature = "git2-fallback")]
+fn upstream_name(repo: &git2::Repository, branch: &str) -> Option<String> {
+    let local = repo.find_branch(branch, git2::BranchType::Local).ok()?;
+    let upstream = local.upstream().ok()?;
+    upstream.name().ok().flatten().map(str::to_string)
 }
 
 #[cfg(feature = "git2-fallback")]

@@ -31,6 +31,71 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.16] — 2026-12-01
+
+### Fixed
+
+- `cohors options` and every surface that shows what to do with a checkout
+  (the leftovers screen, `cohors overview` and `cohors next`, the MCP tools, the
+  web page and the editor extension) had six rough edges, found running it on
+  made-up repositories. Counts now agree with their noun: `1 uncommitted file
+  in the main checkout of api is only on this disk; commit it and push the
+  branch`, `3 files ... are ...`, `1 minute ago`, from one set of helpers the
+  engine builds every sentence with.
+- Save and remove the worktree is on the list for a dirty worktree that has a
+  remote, and its chain now finishes: it commits, pushes, then removes the
+  folder with `--just-saved`, which excuses the commit the chain made itself
+  (that commit is under ten minutes old by the time the removal looks, which
+  used to make the removal refuse it). A commit an agent made in the last ten
+  minutes still holds the row back, as it holds back the removal of a clean
+  worktree: a dirty worktree's file times only cover its uncommitted files, so
+  that commit is the one sign an agent may still be there, and the save is still
+  offered. The row is never offered for a locked worktree or one with no remote,
+  a worktree an agent may be writing in is only waited on, and the removal
+  itself still refuses anything unsaved and never forces.
+- A push says what it really does. A branch that already has an upstream reads
+  `2 commits on main to origin (nothing is forced)`, or `the new commit on main
+  to origin` after a save; only a branch with no upstream reads `published as a
+  new branch on origin`. Linked worktrees now record the upstream of their
+  branch, so they say the same.
+- `cohors options` lays itself out to the terminal's width, the way the other
+  reports do, at 80, 100 and 140 columns. A folder is never cut with an
+  ellipsis: one wider than the page stands whole on a line of its own, and a
+  step that runs to a second line continues under its verb. A command is never
+  broken, so it always pastes.
+- A stash is offered only when it would keep everything. It parks tracked
+  changes and leaves untracked files where they are, so a worktree with an
+  untracked file is offered Save and Open, not a stash that would look like it
+  parked the work. Asked for by name anyway, `cohors stash` says how many
+  untracked files stayed (`stashed api/agent-a (2 untracked files stayed where
+  they were: a stash parks tracked changes only)`). A folder with a checkout of
+  its own inside (an agent's worktree under `.claude/worktrees/` in the main
+  checkout) is not an untracked file and is not counted, the same as the scan
+  and the options engine leave it out, so the stash that `cohors options` offers
+  never says a file stayed when none did.
+- A repository with commits and no remote no longer reads `nothing left to
+  save`: its state is `1 commit only on this laptop, no remote` (the count comes
+  from the scan, and a long history reads `1000+`), and the one thing to do
+  says to add a remote and push. It agrees with the `Only on this laptop` group
+  of the leftovers screen. `scan --json` carries the count as `local_commits`
+  for a repository with no remote, and `linked` worktrees carry `upstream`; both
+  are left out when there is nothing to say.
+- A hand-back's command is `cohors handback <repo>/<worktree>` on the CLI, the
+  TUI, the MCP tools, the editor extension and the web page, never a bare
+  `cohors agent --resume` that would reopen the conversation with no request;
+  new tests read the option, the overview and the live payload and require the
+  same command from each.
+- A branch that was never pushed no longer gets a guessed commit count. With a
+  remote set and no upstream to count against, the engine only knows there is
+  "at least one", so the state line reads `commits not pushed (the branch was
+  never pushed)` and a hand-back's request says `unpushed commits`, agreeing
+  with the push step and its why, instead of `1 commit not pushed` above a
+  branch that holds five.
+- A repository with no remote counts every commit its branch holds. A linked
+  worktree opened as a root of its own used to hide its main checkout's head
+  from the count, so a worktree holding six commits read `1`; it now reads `6`,
+  and a worktree row no longer inherits its main checkout's count.
+
 ## [0.9.15] — 2026-12-01
 
 ### Added

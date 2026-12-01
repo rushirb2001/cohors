@@ -769,8 +769,12 @@ fn model_blocker(
         && now - commit.timestamp < ACTIVE_WORKTREE_SECS
     {
         return Some(format!(
-            "its last commit was {} minutes ago, so an agent may still be working in it",
-            (now - commit.timestamp).max(0) / 60
+            "its last commit was {} ago, so an agent may still be working in it",
+            plural(
+                u32::try_from((now - commit.timestamp).max(0) / 60).unwrap_or(0),
+                "minute",
+                "minutes"
+            )
         ));
     }
     None
@@ -1085,19 +1089,54 @@ fn plural(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// How many untracked files (not ignored ones) `path` holds: what a plain
+/// `git stash push` leaves in the folder. Best effort: 0 when git cannot say.
+///
+/// A folder with a `.git` of its own inside the checkout (an agent's worktree
+/// under `.claude/worktrees/`, a cloned repo) is another checkout, not a file
+/// of this one: `ls-files --others` lists it as a single entry, and the scan
+/// and the options engine both leave it out, so it is not counted here either.
+fn untracked_files(path: &Utf8Path) -> u32 {
+    let Some(out) = run_git(path, &["ls-files", "--others", "--exclude-standard", "-z"])
+        .ok()
+        .filter(|out| out.status.success())
+    else {
+        return 0;
+    };
+    let entries: Vec<String> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|f| !f.is_empty())
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .collect();
+    let nested = nested_checkouts(path, &entries).len();
+    u32::try_from(entries.len().saturating_sub(nested)).unwrap_or(0)
+}
+
 /// Stash the repo's tracked changes (`git stash push`). Untracked files are
-/// left alone (predictable). "No local changes" is a no-op success, not a
-/// failure. Returns a short status message.
+/// left alone (predictable), and the result says how many stayed, so a stash
+/// asked for on a folder that holds some is never taken for a clean sweep.
+/// "No local changes" is a no-op success, not a failure. Returns a short status
+/// message.
 pub fn stash_push(path: &Utf8Path, name: &str) -> Result<String, String> {
     let out = run_git(path, &["stash", "push"])?;
     if !out.status.success() {
         return Err(format!("stash {name}: {}", telling_line(&out.stderr)));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let left = match untracked_files(path) {
+        0 => String::new(),
+        n => format!(
+            " ({} stayed where {} {}: a stash parks tracked changes only)",
+            plural(n, "untracked file", "untracked files"),
+            if n == 1 { "it" } else { "they" },
+            if n == 1 { "was" } else { "were" }
+        ),
+    };
     if stdout.to_lowercase().contains("no local changes") {
-        Ok(format!("{name}: nothing to stash"))
+        Ok(format!("{name}: nothing to stash{left}"))
     } else {
-        Ok(format!("stashed {name}"))
+        Ok(format!("stashed {name}{left}"))
     }
 }
 
@@ -1935,6 +1974,7 @@ mod tests {
             touched,
             locked: false,
             missing: false,
+            upstream: None,
         }
     }
 
@@ -2606,6 +2646,82 @@ mod tests {
         let res = stash_row(&tracked, NOW);
         assert_eq!(res, Outcome::Done("stashed shop/agent-a".into()));
         assert!(git_in(&r.wt, &["stash", "list"]).contains("stash@{0}"));
+    }
+
+    /// A stash parks tracked changes only, so a folder that also holds
+    /// untracked files says how many stayed where they were, and one that
+    /// holds none says nothing of the kind.
+    #[test]
+    fn a_stash_says_how_many_untracked_files_it_left() {
+        let r = agent_repo(); // `c.txt` is untracked in the worktree
+        let said = |res: Result<String, String>| res.unwrap();
+        // Only an untracked file: nothing to park, and it says what stays.
+        assert_eq!(
+            said(stash_push(&r.wt, "shop/agent-a")),
+            "shop/agent-a: nothing to stash (1 untracked file stayed where it was: a stash parks tracked changes only)"
+        );
+        // A tracked change beside two untracked files: the change is parked,
+        // both files stay, and the count says two.
+        std::fs::write(r.wt.join("b.txt"), "changed").unwrap();
+        std::fs::write(r.wt.join("d.txt"), "4").unwrap();
+        assert_eq!(
+            said(stash_push(&r.wt, "shop/agent-a")),
+            "stashed shop/agent-a (2 untracked files stayed where they were: a stash parks tracked changes only)"
+        );
+        assert!(r.wt.join("c.txt").exists() && r.wt.join("d.txt").exists());
+        // Nothing untracked: the plain message, as before.
+        std::fs::remove_file(r.wt.join("c.txt")).unwrap();
+        std::fs::remove_file(r.wt.join("d.txt")).unwrap();
+        std::fs::write(r.wt.join("b.txt"), "changed again").unwrap();
+        assert_eq!(
+            said(stash_push(&r.wt, "shop/agent-a")),
+            "stashed shop/agent-a"
+        );
+    }
+
+    /// The main checkout of a repo that keeps agent worktrees inside it (the
+    /// common layout) lists each of them as one untracked entry, which is
+    /// another checkout and not a file the stash left behind. Counting it made
+    /// the stash say "1 untracked file stayed" where `cohors options` had
+    /// offered the stash because none would.
+    #[test]
+    fn a_nested_worktree_folder_is_not_an_untracked_file_a_stash_left() {
+        let r = agent_repo(); // `.claude/worktrees/agent-a` sits inside `r.main`
+        std::fs::write(r.main.join("a.txt"), "edited").unwrap();
+        let listed = git_in(&r.main, &["ls-files", "--others", "--exclude-standard"]);
+        assert!(
+            listed.contains(".claude/worktrees/agent-a/"),
+            "git lists the nested checkout as one untracked entry: {listed:?}"
+        );
+        assert_eq!(untracked_files(&r.main), 0);
+        let said = stash_push(&r.main, "shop").unwrap();
+        assert_eq!(said, "stashed shop");
+        assert!(!said.contains("untracked"), "{said}");
+        // The nested checkout and its files are untouched by the stash.
+        assert!(r.wt.join("c.txt").exists());
+
+        // A real untracked file beside the nested checkout still counts, once.
+        std::fs::write(r.main.join("notes.txt"), "n").unwrap();
+        std::fs::write(r.main.join("a.txt"), "edited again").unwrap();
+        assert_eq!(untracked_files(&r.main), 1);
+        assert_eq!(
+            stash_push(&r.main, "shop").unwrap(),
+            "stashed shop (1 untracked file stayed where it was: a stash parks tracked changes only)"
+        );
+    }
+
+    /// A count agrees with its noun in the reason a removal is held back too.
+    #[test]
+    fn a_removal_held_back_for_a_one_minute_old_commit_says_minute() {
+        let r = saved_repo();
+        let now = real_now();
+        let held = |ago: i64| {
+            let wt = saved_with_a_commit(&r, now, ago);
+            remove_blocker(&r.main, &wt, true, now, RemoveOptions::default())
+        };
+        assert!(held(60).is_some_and(|why| why.contains("last commit was 1 minute ago")));
+        assert!(held(120).is_some_and(|why| why.contains("last commit was 2 minutes ago")));
+        assert!(held(30).is_some_and(|why| why.contains("last commit was 0 minutes ago")));
     }
 
     /// Put one commit (`upstream.txt`) on the remote's `agent/a`, from another

@@ -134,6 +134,7 @@ mod tests {
             touched: None,
             locked: false,
             missing: false,
+            upstream: None,
         }];
         session_in(&home, &hotfix, "aaaa1111-2222-4333-8444-555566667777");
         session_in(&home, &shop, "bbbb1111-2222-4333-8444-555566667777");

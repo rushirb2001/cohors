@@ -1031,6 +1031,10 @@ mod tests {
             "{:?}",
             guide(&served)
         );
+        // The page says the command the CLI says: the hand-back flow, which
+        // shows the request, never a bare resume with none.
+        assert_eq!(guide(&served).command, "cohors handback web-app/empty-cart");
+        assert_eq!(guide(&served).args, ["handback", "web-app/empty-cart"]);
         // Without the conversations (sample data) it is the engine's answer
         // for a worktree nobody can be handed back to.
         let bare = overview_of(&reading, None, NOW);

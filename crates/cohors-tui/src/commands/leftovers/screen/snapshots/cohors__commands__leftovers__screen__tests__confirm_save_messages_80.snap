@@ -17,9 +17,9 @@ expression: "plain(&s, 80)"
 │   What happens, in order                                                     │
 │   1 commit          4 uncommitted files in worktree cart-drawer, on          │
 │                     worktree-cart-drawer                                     │
-│   2 push            2 commits on worktree-cart-drawer to its remote (a new   │
+│   2 push            3 commits (the new commit included) on                   │
 │                                                                              │
-│   ↓ 5 more below                                                             │
+│   ↓ 6 more below                                                             │
 │                                                                              │
 │                           ╭────────────────╮ ╭─────────────────╮ ╭───────╮   │
 │                           │ y  yes, run it │ │ e  edit message │ │ n  no │   │

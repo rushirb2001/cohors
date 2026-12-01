@@ -1,0 +1,48 @@
+---
+source: crates/cohors-tui/src/commands/options.rs
+expression: "at(&reports[0], 140)"
+---
+
+  -- cohors vX.Y.Z -----------------------------------------------------------------------------
+  options: web-app/empty-cart
+  made by Claude, 3 uncommitted files, 2 commits not pushed
+  ----------------------------------------------------------------------------------------------
+
+   1  Save: commit and push  recommended
+     3 uncommitted files in worktree empty-cart are only on this disk; commit them and push the
+     branch
+     1. commit: 3 uncommitted files in worktree empty-cart, on worktree-empty-cart
+     2. push: 3 commits (the new commit included) on worktree-empty-cart, published as a new
+        branch on origin (nothing is forced)
+     message drafted from the work: chore: save work in progress
+     changes the repository, talks to the remote
+     cohors commit -m '<message>' web-app/empty-cart && cohors push web-app/empty-cart
+
+   2  Save and remove the worktree
+     commit and push everything, then the worktree has nothing left to hold
+     1. commit: 3 uncommitted files in worktree empty-cart, on worktree-empty-cart
+     2. push: 3 commits (the new commit included) on worktree-empty-cart, published as a new
+        branch on origin (nothing is forced)
+     3. remove_worktree: the folder
+        /Users/someone/Work/clients/acme-payments-platform/services/billing/.claude/worktrees/fix-login-redirect-loop
+        (git worktree remove; its branch stays; ignored build folders go with it, and it is
+        refused while it holds other ignored files such as .env)
+     message drafted from the work: chore: save work in progress
+     changes the repository, talks to the remote, deletes a folder
+     cohors commit -m '<message>' web-app/empty-cart && cohors push web-app/empty-cart && cohors remove-worktree --just-saved web-app/empty-cart
+
+   3  Stash the changes
+     park the changes in the stash; nothing is thrown away
+     1. stash: 3 uncommitted files in worktree empty-cart (all tracked, so none is left
+        behind)
+     changes the repository
+     cohors stash web-app/empty-cart
+
+   4  Open it and look first
+     look at the changes first
+     1. open: worktree empty-cart at
+        /Users/someone/Work/clients/acme-payments-platform/services/billing/.claude/worktrees/fix-login-redirect-loop
+     cohors path web-app/empty-cart
+
+  ----------------------------------------------------------------------------------------------
+  [run a command] to do it    [--json] for scripts and agents

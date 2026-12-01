@@ -709,6 +709,7 @@ mod tests {
             branches: Vec::new(),
             worktrees: Vec::new(),
             linked: None,
+            local_commits: 0,
         }
     }
 
@@ -988,6 +989,7 @@ mod tests {
             touched: None,
             locked: false,
             missing: false,
+            upstream: None,
         }
     }
 

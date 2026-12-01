@@ -1287,6 +1287,7 @@ mod tests {
             touched: (files > 0).then_some(NOW - 2 * HOUR),
             locked: false,
             missing: false,
+            upstream: None,
         };
         let step_of = |repo: &crate::model::RepoSnapshot| {
             let o = crate::overview::overview(
@@ -1325,5 +1326,73 @@ mod tests {
         );
         assert!(!s.runs_cohors());
         assert!(s.copyable());
+    }
+
+    /// When the agent's conversation is on disk, the step says what the
+    /// options engine says: hand the work back through `cohors handback`,
+    /// which shows the request and asks. That is one command that needs
+    /// nothing typed in, so `cohors next N` runs it, and it is not the plain
+    /// `agent --resume` of the Resume suggestion beside it, which asks the
+    /// agent nothing.
+    #[test]
+    fn the_worktree_step_hands_back_through_the_handback_flow_not_a_bare_resume() {
+        use crate::model::{Branch, LinkedWorktree, Upstream, WorktreeStatus};
+        let mut repo = crate::model::sample("a", "a", false, 0, 0, None);
+        repo.remote_url = Some("git@github.com:acme/a.git".to_string());
+        repo.upstream = Some(Upstream {
+            name: "origin/main".to_string(),
+            ahead: 0,
+            behind: 0,
+        });
+        repo.worktrees = vec![LinkedWorktree {
+            name: "agent-a".to_string(),
+            path: "/repos/a/.claude/worktrees/agent-a".into(),
+            branch: Branch::Named("worktree-agent-a".to_string()),
+            status: WorktreeStatus {
+                untracked: 3,
+                ..Default::default()
+            },
+            unpushed: 0,
+            unpushed_unique: 0,
+            last_commit: None,
+            touched: Some(NOW - 2 * HOUR),
+            locked: false,
+            missing: false,
+            upstream: None,
+        }];
+        let mut conversation = session("3f2a9c10-aaaa-4bbb", "a", 3 * HOUR);
+        conversation.cwd = "/repos/a/.claude/worktrees/agent-a".to_string();
+        let sessions = [conversation];
+        let o = crate::overview::overview_with_sessions(
+            std::slice::from_ref(&repo),
+            &[],
+            &Default::default(),
+            &sessions,
+            NOW,
+        );
+        let list = suggest(&o, &sessions, None, NOW, 10);
+
+        let step = list
+            .iter()
+            .find(|s| s.kind == SuggestionKind::Act && s.title.starts_with("Back up"))
+            .expect("a worktree step");
+        assert_eq!(step.command, "cohors handback a/agent-a");
+        assert_eq!(step.args, ["handback", "a/agent-a"]);
+        assert!(step.runs_cohors());
+        assert!(!step.command.contains("--resume"), "{}", step.command);
+        assert!(
+            step.why.contains("Start with a/agent-a: hand back to"),
+            "{}",
+            step.why
+        );
+
+        // The plain Resume suggestion keeps reopening the conversation with
+        // no request: that is what Resume means.
+        let resume = list
+            .iter()
+            .find(|s| s.kind == SuggestionKind::Resume)
+            .expect("a resume suggestion");
+        assert!(resume.command.starts_with("cohors agent --resume "));
+        assert_ne!(resume.command, step.command);
     }
 }

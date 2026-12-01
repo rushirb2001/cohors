@@ -909,6 +909,34 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Like [`wrap`], but a word wider than the line is never cut: it goes on a
+/// line of its own, whole, and runs past the width rather than lose its end.
+/// For text a person copies or reads as a name (a folder, a branch), where an
+/// ellipsis would drop the very part that told one from another.
+fn wrap_whole(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+        // A word too wide for any line stands alone: close it right away so
+        // the next word does not join it.
+        if line.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 /// Where a repo stands against its upstream, in words: `level`, `2 ahead`,
 /// `3 behind`, `2 ahead, 3 behind`, `no upstream` (a remote exists but the
 /// branch was never pushed) or `no remote`. Blank for a repo that could not be
@@ -5273,6 +5301,8 @@ mod tests {
         let saved = &cohors_core::options::options(&target, None, now)[0];
         assert_eq!(handed.kind, cohors_core::OptionKind::HandBack);
         assert_ne!(handed.command, saved.command);
+        // The hand-back flow (which shows the request), never a bare resume.
+        assert_eq!(handed.command, "cohors handback web-app/empty-cart");
 
         let with = scan_report(
             &snaps,

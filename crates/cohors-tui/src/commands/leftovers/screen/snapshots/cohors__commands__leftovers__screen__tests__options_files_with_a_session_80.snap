@@ -17,9 +17,9 @@ expression: "plain(&s, 80)"
 │        commit and push everything, then the worktree has nothing left to     │
 │        hold                                                                  │
 │     4  Stash the changes                                                     │
-│        park the changes to tracked files in the stash; nothing is thrown     │
+│        park the changes in the stash; nothing is thrown away                 │
 │                                                                              │
-│   ↓ 3 more below                                                             │
+│   ↓ 2 more below                                                             │
 │                                                                              │
 │                                          ╭─────────────────╮ ╭───────────╮   │
 │                                          │ ⏎ enter  choose │ │ esc  back │   │

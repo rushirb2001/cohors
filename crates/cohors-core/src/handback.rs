@@ -50,6 +50,11 @@ pub struct Situation<'a> {
     pub files: u32,
     /// Commits that exist on no remote.
     pub unpushed: u32,
+    /// `unpushed` is a real count. A branch that was never pushed has no
+    /// upstream to count against, so its `unpushed` is only "at least one", and
+    /// the request then says "unpushed commits" without a number rather than a
+    /// count that may be too low.
+    pub unpushed_exact: bool,
     /// The branch the work is on, when it is on one.
     pub branch: Option<&'a str>,
     /// The repository's name, said when there is no branch to name.
@@ -172,7 +177,12 @@ pub fn request(s: &Situation<'_>) -> String {
         left.push(count(s.files, "uncommitted file", "uncommitted files"));
     }
     if s.unpushed > 0 {
-        left.push(count(s.unpushed, "unpushed commit", "unpushed commits"));
+        left.push(if s.unpushed_exact {
+            count(s.unpushed, "unpushed commit", "unpushed commits")
+        } else {
+            // Only "at least one" is known: no number is better than a wrong one.
+            "unpushed commits".to_string()
+        });
     }
     let place = match s.branch.map(clean_name).filter(|b| !b.is_empty()) {
         Some(branch) => format!("on {branch}"),
@@ -446,6 +456,7 @@ mod tests {
         Situation {
             files,
             unpushed,
+            unpushed_exact: true,
             branch,
             repo: "api",
             has_remote: true,
@@ -487,6 +498,30 @@ mod tests {
              Check the commits, finish anything missing, and push the branch. \
              Do not force-push."
         );
+    }
+
+    #[test]
+    fn a_branch_never_pushed_is_asked_about_its_commits_without_a_count() {
+        // No upstream to count against: "at least one" is all that is known,
+        // so the request must not say `1 unpushed commit`.
+        let mut s = situation(0, 1, Some("main"));
+        s.unpushed_exact = false;
+        assert_eq!(
+            request(&s),
+            "You left unpushed commits on main. \
+             Check the commits, finish anything missing, and push the branch. \
+             Do not force-push."
+        );
+        let mut s = situation(3, 1, Some("main"));
+        s.unpushed_exact = false;
+        assert_eq!(
+            request(&s),
+            "You left 3 uncommitted files and unpushed commits on main. \
+             Finish the work, commit it with a clear message, and push the branch. \
+             Do not force-push."
+        );
+        // An exact count is still said as one.
+        assert!(request(&situation(0, 1, Some("main"))).contains("1 unpushed commit on main"));
     }
 
     #[test]

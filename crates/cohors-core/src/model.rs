@@ -165,6 +165,11 @@ pub struct LinkedWorktree {
     /// the entry). The other fields then hold what little is known.
     #[serde(default)]
     pub missing: bool,
+    /// The remote branch its branch tracks (`origin/fix-login`). `None` when
+    /// it tracks nothing, which is a branch that was never pushed: a push
+    /// then publishes it as a new branch instead of adding to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
 }
 
 impl LinkedWorktree {
@@ -486,6 +491,24 @@ pub struct RepoSnapshot {
     /// own, rather than a repository's main checkout: see [`LinkedRow`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked: Option<LinkedRow>,
+    /// How many commits the checked-out branch holds when the repository has
+    /// no remote at all: every one of them exists only on this machine. 0 when
+    /// there is a remote (what a push would send is then counted against the
+    /// upstream), when the repository has no commits, and when it is not
+    /// known (a cache written before this field). Capped like the unpushed
+    /// counts, so a long history is read as "at least this many".
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub local_commits: u32,
+}
+
+/// The most commits any count of commits walks: past it a count reads "at
+/// least this many" (`1000+`), so a very long history is never walked whole on
+/// every scan.
+pub const COMMIT_COUNT_CAP: u32 = 1000;
+
+/// For `skip_serializing_if`: a count of 0 is the field's absence.
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What a row that is a linked worktree knows about where it belongs.
@@ -566,6 +589,7 @@ impl RepoSnapshot {
             touched: linked.touched,
             locked: linked.locked,
             missing: false,
+            upstream: self.upstream.as_ref().map(|u| u.name.clone()),
         })
     }
 
@@ -600,6 +624,7 @@ impl RepoSnapshot {
             branches: Vec::new(),
             worktrees: Vec::new(),
             linked: None,
+            local_commits: 0,
         }
     }
 
@@ -711,6 +736,7 @@ pub(crate) fn sample(
         branches: Vec::new(),
         worktrees: Vec::new(),
         linked: None,
+        local_commits: 0,
     }
 }
 
@@ -732,6 +758,7 @@ mod tests {
             touched: None,
             locked: false,
             missing: false,
+            upstream: None,
         }
     }
 

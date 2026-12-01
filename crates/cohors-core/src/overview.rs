@@ -1244,6 +1244,7 @@ mod tests {
             touched: None,
             locked: false,
             missing: false,
+            upstream: None,
         }
     }
 

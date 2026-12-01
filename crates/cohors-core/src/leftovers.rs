@@ -295,6 +295,7 @@ mod tests {
             touched: (files > 0).then_some(NOW - 2 * HOUR),
             locked: false,
             missing: false,
+            upstream: None,
         }
     }
 
@@ -337,6 +338,7 @@ mod tests {
             // Its folder is gone: nothing to act on.
             LinkedWorktree {
                 missing: true,
+                upstream: None,
                 ..wt("gone", "/code/api/.claude/worktrees/gone", 3, 0)
             },
         ])];
@@ -411,18 +413,45 @@ mod tests {
         scratch.remote_url = None;
         scratch.upstream = None;
         scratch.worktree.modified = 3;
+        scratch.local_commits = 4;
+        // A clean one with a single commit: only this laptop has it, so it is
+        // listed, and its state says exactly that.
+        let mut notes = sample("/code/notes", "notes", false, 0, 0, Some(NOW - 9 * DAY));
+        notes.path = Some("/code/notes".into());
+        notes.remote_url = None;
+        notes.upstream = None;
+        notes.local_commits = 1;
         // No commits at all: nothing to lose, not listed.
         let mut empty = sample("/code/empty", "empty", false, 0, 0, None);
         empty.path = Some("/code/empty".into());
         empty.remote_url = None;
         empty.upstream = None;
-        let repos = vec![scratch, empty, api(Vec::new())];
+        let repos = vec![scratch, notes, empty, api(Vec::new())];
         let found = leftovers(&repos, &[], NOW);
         assert!(found.behind.is_empty());
-        assert_eq!(found.here.len(), 1);
-        let row = &found.here[0];
+        assert_eq!(found.here.len(), 2);
+        // Listed by name: notes, then scratch.
+        let notes_row = &found.here[0];
+        assert_eq!(notes_row.report.target, "notes");
+        assert_eq!(notes_row.group, Group::OnlyHere);
+        // The group says "only on this laptop"; so does the engine's state for
+        // each row in it, and its only option points at adding a remote.
+        assert_eq!(
+            notes_row.report.state,
+            "1 commit only on this laptop, no remote"
+        );
+        assert!(
+            notes_row.report.options[0].why.contains("add a remote"),
+            "{}",
+            notes_row.report.options[0].why
+        );
+        let row = &found.here[1];
         assert_eq!(row.group, Group::OnlyHere);
         assert_eq!(row.report.target, "scratch");
+        assert_eq!(
+            row.report.state,
+            "3 uncommitted files, 4 commits only on this laptop, no remote"
+        );
         assert_eq!(row.short, "3 files  no remote");
         assert_eq!(row.age_secs, Some(5 * DAY));
         assert!(!row.has_remote);

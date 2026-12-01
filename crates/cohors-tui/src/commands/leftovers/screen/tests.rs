@@ -84,6 +84,7 @@ fn wt(
         touched: touched_ago.map(|ago| NOW - ago),
         locked: false,
         missing: false,
+        upstream: None,
     }
 }
 

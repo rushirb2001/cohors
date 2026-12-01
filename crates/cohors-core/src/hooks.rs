@@ -349,6 +349,7 @@ mod tests {
             touched: touched_age.map(|age| NOW - age),
             locked: false,
             missing: false,
+            upstream: None,
         }
     }
 

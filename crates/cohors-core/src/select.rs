@@ -1136,6 +1136,7 @@ mod parse_tests {
             touched: None,
             locked: false,
             missing: false,
+            upstream: None,
         };
         let with = |id: &str, worktrees: Vec<LinkedWorktree>| {
             let mut repo = sample(id, id, false, 0, 0, None);

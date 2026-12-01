@@ -254,6 +254,13 @@ fn build(s: Spec, now: i64) -> RepoSnapshot {
         branches: demo_branches(s.name, now),
         worktrees: demo_worktrees(s.name, now),
         linked: None,
+        // A repo with no remote holds commits nothing else has; deterministic
+        // (clock-free) and small, derived from the name like the stars.
+        local_commits: if on_remote {
+            0
+        } else {
+            s.name.len() as u32 % 9 + 3
+        },
     }
 }
 
@@ -295,6 +302,7 @@ fn demo_worktrees(name: &str, now: i64) -> Vec<LinkedWorktree> {
             touched: (files > 0).then_some(now - days * DAY + HOUR),
             locked: false,
             missing: false,
+            upstream: None,
         })
         .collect()
 }

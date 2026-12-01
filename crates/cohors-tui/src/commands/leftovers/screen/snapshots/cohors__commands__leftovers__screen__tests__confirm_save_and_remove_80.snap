@@ -16,8 +16,8 @@ expression: "plain(&s, 80)"
 │                                                                              │
 │   What happens, in order                                                     │
 │   1 commit          3 uncommitted files in worktree a, on a                  │
-│   2 push            the commits on a to its remote (a new branch is          │
-│                     published, nothing is forced)                            │
+│   2 push            the new commit on a, published as a new branch on        │
+│                     origin (nothing is forced)                               │
 │                                                                              │
 │   ↓ 8 more below                                                             │
 │                                                                              │

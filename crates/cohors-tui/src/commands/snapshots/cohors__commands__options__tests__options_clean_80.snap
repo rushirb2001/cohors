@@ -1,0 +1,27 @@
+---
+source: crates/cohors-tui/src/commands/options.rs
+expression: "at(&reports[1], 80)"
+---
+
+  -- cohors vX.Y.Z -------------------------------------------------------------
+  options: web-app/empty-cart
+  made by Claude, nothing left to save
+  ------------------------------------------------------------------------------
+
+   1  Remove the worktree  recommended
+     everything in it is already on a remote and nothing is uncommitted
+     1. remove_worktree: the folder
+        /Users/someone/Work/clients/acme-payments-platform/services/billing/.claude/worktrees/fix-login-redirect-loop
+        (git worktree remove; its branch stays; ignored build folders go with
+        it, and it is refused while it holds other ignored files such as .env)
+     changes the repository, deletes a folder
+     cohors remove-worktree web-app/empty-cart
+
+   2  Open it and look first
+     look at it before it goes
+     1. open: worktree empty-cart at
+        /Users/someone/Work/clients/acme-payments-platform/services/billing/.claude/worktrees/fix-login-redirect-loop
+     cohors path web-app/empty-cart
+
+  ------------------------------------------------------------------------------
+  [run a command] to do it    [--json] for scripts and agents

@@ -173,6 +173,67 @@ pub(crate) mod tests {
         assert_eq!(got.options[0].command, "cohors handback web-app/empty-cart");
     }
 
+    /// One hand-back, one command. Every read path that names an option's
+    /// command (`cohors options`, the overview and `cohors next` behind the
+    /// CLI, the MCP tools and the dashboard, and the live payload the web page
+    /// and the editor extension read) says the same one, and it is
+    /// `cohors handback`: the flow that shows the request and asks. It is never
+    /// a bare `cohors agent --resume`, which reopens the conversation with no
+    /// request at all. The option itself carries the request the flow shows.
+    #[test]
+    fn every_read_path_gives_the_hand_back_the_same_command_and_none_is_a_bare_resume() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut fleet, _folder) = fleet_with_a_session(home.path());
+        // Only the worktree the conversation ran in, so it is the one guided.
+        fleet.retain(|r| r.name == "web-app");
+        fleet[0].worktrees.retain(|w| w.name == "empty-cart");
+        let target = "web-app/empty-cart";
+        let want = format!("cohors handback {target}");
+
+        // The options themselves.
+        let report = options_report(&fleet, target, Some(home.path()), NOW).unwrap();
+        let option = &report.options[0];
+        assert_eq!(option.kind, OptionKind::HandBack);
+        assert_eq!(option.command, want);
+        assert_eq!(option.args, ["handback", target]);
+        assert!(
+            option.request.as_deref().is_some_and(|r| !r.is_empty()),
+            "the option carries the request the flow shows: {option:?}"
+        );
+
+        // The overview every front-end builds, and the live payload.
+        let overview = crate::overview_with_sessions(&fleet, None, Some(home.path()), NOW);
+        let live = crate::live_view(
+            &fleet,
+            &[],
+            &cohors_core::launchpad::Board::default(),
+            None,
+            Some(home.path()),
+            NOW,
+        );
+        for (name, o) in [("overview", &overview), ("live", &live.overview)] {
+            let guide = o
+                .actions
+                .iter()
+                .find_map(|a| a.guide.clone())
+                .unwrap_or_else(|| panic!("{name}: the worktree step carries a guide"));
+            assert_eq!(guide.target, target, "{name}");
+            assert_eq!(guide.kind, OptionKind::HandBack, "{name}");
+            assert_eq!(guide.command, want, "{name}");
+            assert_eq!(guide.args, ["handback", target], "{name}");
+        }
+
+        // No option anywhere is the plain resume.
+        assert!(
+            report
+                .options
+                .iter()
+                .all(|o| !o.command.contains("--resume")),
+            "{:?}",
+            report.options
+        );
+    }
+
     /// The same, when the worktree is a row of the fleet in its own right (a
     /// lone repository's worktrees are) and its repository's own list holds
     /// none: the conversation is still found and handed back to.
