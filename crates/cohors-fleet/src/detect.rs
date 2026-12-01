@@ -94,7 +94,9 @@ const SWEEP_DEPTH: usize = 5;
 const SWEEP_BUDGET: usize = 20_000;
 
 /// Folders that hold a person's media, installed programs or build output,
-/// not their code.
+/// not their code. (Dotfile and tool folders, `.oh-my-zsh` and `node_modules`
+/// among them, are never repositories anywhere: see
+/// [`cohors_git::is_tool_dir`].)
 const NOT_CODE: &[&str] = &[
     "Library",
     "Applications",
@@ -106,6 +108,13 @@ const NOT_CODE: &[&str] = &[
     "target",
     "vendor",
 ];
+
+/// Whether `dir` is a repository: it has a `.git`, and is not a linked
+/// worktree, which is a checkout of some repository and never one of its own.
+fn is_repo(dir: &std::path::Path) -> bool {
+    dir.join(".git").exists()
+        && !camino::Utf8Path::from_path(dir).is_some_and(cohors_git::is_linked_worktree)
+}
 
 /// Every folder under home that holds git repos, wherever it is, with the
 /// number of repos in each, the fullest first.
@@ -199,16 +208,17 @@ fn sweep(
         let odd = name
             .chars()
             .any(|c| c.is_control() || matches!(c, '"' | '\\'));
-        if name.starts_with('.') || odd || NOT_CODE.contains(&name) {
+        if cohors_git::is_tool_dir(name) || odd || NOT_CODE.contains(&name) {
             continue;
         }
         if *budget == 0 {
             return;
         }
         *budget -= 1;
-        if path.join(".git").exists() {
+        if is_repo(&path) {
             out.push(path);
-        } else {
+        } else if !path.join(".git").exists() {
+            // A linked worktree is neither counted nor entered.
             sweep(&path, depth - 1, budget, out);
         }
     }
@@ -217,7 +227,7 @@ fn sweep(
 /// Shallow check: does `dir` (or a descendant within `depth`) contain a `.git`?
 /// Stops at the first hit and skips dependency/build noise.
 fn contains_repo(dir: &std::path::Path, depth: usize) -> bool {
-    if dir.join(".git").exists() {
+    if is_repo(dir) {
         return true;
     }
     if depth == 0 {
@@ -232,8 +242,7 @@ fn contains_repo(dir: &std::path::Path, depth: usize) -> bool {
             continue;
         }
         if let Some(name) = path.file_name().and_then(|n| n.to_str())
-            && (name.starts_with('.')
-                || matches!(name, "node_modules" | "target" | "vendor" | "Library"))
+            && (cohors_git::is_tool_dir(name) || matches!(name, "target" | "vendor"))
         {
             continue;
         }
@@ -323,6 +332,90 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// What `cohors init` proposes, and so what a first run scans, never counts
+    /// a dotfile or tool clone or a linked worktree as a repository.
+    #[test]
+    fn dotfile_clones_tool_folders_and_worktrees_are_not_counted_as_repositories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Utf8Path::from_path(tmp.path()).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        // Real code: a repository, with worktrees beside it and an agent's
+        // outside the folder.
+        let app = tmp.path().join("code/app");
+        fs::create_dir_all(&app).unwrap();
+        git(&app, &["init", "-q", "-b", "main"]);
+        fs::write(app.join("f"), "1").unwrap();
+        git(&app, &["add", "."]);
+        git(&app, &["commit", "-q", "-m", "c"]);
+        touch_repo(&tmp.path().join("code/lib"));
+        git(
+            &app,
+            &["worktree", "add", "-q", "../app-feat", "-b", "feat"],
+        );
+        fs::create_dir_all(tmp.path().join(".codex/worktrees/ab12")).unwrap();
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                tmp.path()
+                    .join(".codex/worktrees/ab12/app")
+                    .to_str()
+                    .unwrap(),
+                "-b",
+                "codex",
+            ],
+        );
+        // Clones that are tools, not work.
+        for tool in [
+            ".oh-my-zsh",
+            ".nvm",
+            ".tmux/plugins/tpm",
+            ".vim/plugged/ale",
+            ".cache/pkg",
+            ".local/share/tool",
+            ".cargo/registry/src/crate",
+            ".rustup/toolchains/stable",
+            "node_modules/dep",
+            "Library/Application Support/tool",
+        ] {
+            touch_repo(&tmp.path().join(tool));
+        }
+
+        // Two repositories, in `~/code`; the worktrees and the clones add none.
+        assert_eq!(
+            candidates(Some(home)),
+            [Candidate {
+                root: "~/code".into(),
+                repos: 2
+            }]
+        );
+        assert!(contains_repo(&tmp.path().join("code"), 2));
+        // A folder holding only a worktree holds no repository.
+        fs::create_dir_all(tmp.path().join("agents")).unwrap();
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                tmp.path().join("agents/app-agent").to_str().unwrap(),
+                "-b",
+                "agent",
+            ],
+        );
+        assert!(!contains_repo(&tmp.path().join("agents"), 2));
     }
 
     #[test]

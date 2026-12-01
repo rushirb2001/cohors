@@ -93,6 +93,8 @@ fn wants(app: &App) -> Wants {
             tasks: 3,
             commits: 3,
             repos: rows(app.visible_len()) + 3,
+            // Not known yet, so not drawn: it would only be taken away again.
+            launchpad: false,
         };
     };
     let at_risk = o.at_risk().count();
@@ -110,6 +112,7 @@ fn wants(app: &App) -> Wants {
         tasks,
         commits,
         repos: rows(app.visible_len()) + 3,
+        launchpad: o.launchpad_in_use(),
     }
 }
 
@@ -123,7 +126,7 @@ fn render_cards(
     theme: &Theme,
 ) {
     let focused = |card: Card| app.screen == Screen::Overview && app.focus == card;
-    let middle = if plan.stacked {
+    let middle = if plan.stacked && plan.tasks > 0 {
         plan.tasks + plan.gap + plan.commits
     } else {
         plan.tasks.max(plan.commits)
@@ -161,6 +164,10 @@ fn render_cards(
 /// side by side with the tasks card taking about two fifths (50 of 119
 /// columns in the design).
 fn split_middle(area: Rect, plan: &OverviewPlan) -> (Rect, Rect) {
+    // No tasks card: the commits card is the whole band.
+    if plan.tasks == 0 {
+        return (Rect::default(), area);
+    }
     if plan.stacked {
         let [tasks, _, commits] = Layout::vertical([
             Constraint::Length(plan.tasks),
@@ -610,6 +617,7 @@ fn render_figures(frame: &mut Frame, area: Rect, app: &App, layout: Figures, the
             ..figure
         }),
     };
+    let all = shown_figures(all, app.launchpad_in_use());
     match layout {
         Figures::Cards => render_figure_row(frame, area, &all, theme),
         Figures::Grid => {
@@ -620,6 +628,14 @@ fn render_figures(frame: &mut Frame, area: Rect, app: &App, layout: Figures, the
         }
         Figures::Line => render_figure_line(frame, area, &all, theme),
     }
+}
+
+/// The key figures that are drawn: all six, or five while no repository has a
+/// launchpad file, when "Open tasks 0, no launchpad" is all the sixth would say.
+pub(crate) fn shown_figures(all: [Figure; 6], launchpad_in_use: bool) -> Vec<Figure> {
+    all.into_iter()
+        .filter(|figure| launchpad_in_use || figure.label != "Open tasks")
+        .collect()
 }
 
 /// A row of figure cards, equal widths, one column apart.
@@ -1585,7 +1601,12 @@ fn key_bar_hints(app: &App, theme: &Theme) -> Vec<Hint> {
             hint("r", "rescan"),
             hint("?", "help"),
             hint("q", "quit"),
-        ],
+        ]
+        .into_iter()
+        // The tasks board is the launchpad's: no hint for it until a
+        // repository has a launchpad file. The key still works.
+        .filter(|hint| app.launchpad_in_use() || hint.key != "t")
+        .collect(),
         Screen::Repos => vec![
             hint(g.key_updown(), "move"),
             hint(g.key_enter(), "full detail"),

@@ -338,6 +338,46 @@ fn setup_tips() -> Vec<cohors_core::suggest::Suggestion> {
     })
 }
 
+/// Until a repository has a launchpad file the dashboard leaves out the
+/// open-tasks card, the tasks figure and the key to the board, and the commits
+/// card has the row to itself; once one has, all three are back.
+#[test]
+fn the_launchpads_parts_appear_only_once_a_repository_has_a_launchpad_file() {
+    let with = render_to_string(&fleet_app(), 120, 45);
+    assert!(with.contains("Open tasks"), "{with}");
+    assert!(with.contains("t  tasks"), "{with}");
+
+    let without = render_to_string(&small_app(), 120, 45);
+    for gone in [
+        "Open tasks",
+        "No launchpad files yet",
+        "no launchpad",
+        "t  tasks",
+    ] {
+        assert!(
+            !without.contains(gone),
+            "`{gone}` is still there:\n{without}"
+        );
+    }
+    // Five figures, not six, and the commits card runs the whole width.
+    let tiles = without
+        .lines()
+        .find(|l| l.contains("Not backed up"))
+        .expect("the figures");
+    assert_eq!(tiles.matches('\u{2502}').count(), 10, "{tiles}");
+    let commits = without
+        .lines()
+        .find(|l| l.contains("Commits, last 7 days"))
+        .expect("the commits card");
+    assert!(commits.starts_with("\u{256d}\u{2500}  4"), "{commits}");
+    // The same fleet at 80 by 24 and stacked at 60 wide: nothing is drawn
+    // over or cut short, and the card is still not there.
+    for (w, h) in [(80, 24), (60, 30), (50, 14)] {
+        let text = render_to_string(&small_app(), w, h);
+        assert!(!text.contains("Open tasks"), "{w}x{h}:\n{text}");
+    }
+}
+
 /// A setup tip: one line right under the header band, with the command to
 /// run and its keys.
 #[test]
@@ -595,6 +635,34 @@ fn snapshot_detail_view() {
 #[test]
 fn snapshot_detail_view_designed_size() {
     insta::assert_snapshot!(render_to_string(&detail_app(), 119, 30));
+}
+
+/// No repository holds a launchpad file yet: the detail view draws the state
+/// and signals cards only (they share the row), and the list has no `tasks`
+/// column, so a first run shows nothing that is only about the launchpad.
+#[test]
+fn snapshot_detail_view_without_launchpad() {
+    let mut app = small_app();
+    app.screen = Screen::Repos;
+    app.focus = Card::Repos;
+    assert!(!app.launchpad_in_use());
+    let screen = render_to_string(&app, 120, 45);
+    assert!(!screen.contains("tasks"), "no tasks card or column");
+    assert!(!screen.contains("No launchpad file"));
+    insta::assert_snapshot!(screen);
+}
+
+/// The same on a narrow screen, where one card shows at a time: Tab moves
+/// between the two that exist.
+#[test]
+fn snapshot_detail_view_without_launchpad_narrow() {
+    let mut app = small_app();
+    app.screen = Screen::Repos;
+    app.focus = Card::Repos;
+    app.pane = Pane::Signals;
+    let screen = render_to_string(&app, 80, 30);
+    assert!(!screen.contains("tasks"), "no tasks card or column");
+    insta::assert_snapshot!(screen);
 }
 
 /// One of the three cards focused: it gets the frame, the list keeps its

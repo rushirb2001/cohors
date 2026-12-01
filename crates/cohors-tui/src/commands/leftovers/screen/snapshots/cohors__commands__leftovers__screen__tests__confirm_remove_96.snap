@@ -7,12 +7,12 @@ expression: "plain(&s, 96)"
 │   ▤ Confirm                                                                          api/e   │
 │   Remove the worktree  recommended                                                           │
 │   Claude · api/e · nothing left to save                                                      │
+│   It changes the repository, deletes a folder.                                               │
 │                                                                                              │
 │   What happens, in order                                                                     │
 │   1 remove_worktree the folder /home/me/code/api/.claude/worktrees/e (git worktree remove;   │
 │                     its branch stays; ignored build folders go with it, and it is refused    │
 │                     while it holds other ignored files such as .env)                         │
-│   It changes the repository, deletes a folder.                                               │
 │                                                                                              │
 │   Command                                                                                    │
 │     cohors remove-worktree api/e                                                             │

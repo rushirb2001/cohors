@@ -19,20 +19,20 @@ expression: "render_to_string(&app, 110, 34)"
 │  WARN  ║                                                                                          ║h  Push │
 │  WARN  ║   ▸ web-app  Customer-facing storefront                                                  ║m  Pull │
 ╰────────║     ✕ Checkout form fails keyboard-only pass   high   blocked                            ║────────╯
-╭─  3  ✓ ║     ○ Remove the legacy cart endpoint  low                                               ║────────╮
-│ No laun║     run pnpm dev                                                                         ║        │
-│ once a ║                                                                                          ║        │
+╭─  4  ● ║     ○ Remove the legacy cart endpoint  low                                               ║────────╮
+│ No comm║     run pnpm dev                                                                         ║        │
+│        ║                                                                                          ║        │
 ╰────────║   ▸ data-pipeline  Nightly ingest and reporting jobs                                     ║────────╯
 ╭─  5  ▤ ║     ○ Nightly ingest job is red on main   high                                           ║────────╮
-│        ║                                                                                          ║commit  │
-│  RISK  ║ Not set up yet                                                                           ║ not r… │
-│  WARN  ║   in one of these, ask your agent: "set up this repo for the launchpad"                  ║retry … │
-│  WARN  ║   mobile-app · infra                                                                     ║cart d… │
-│  NOTE  ╟──────────────────────────────────────────────────────────────────────────────────────────╢: pin … │
-│        ║                                ↑/↓ scroll · t / Esc close                                ║: bump… │
+│        ║                                                                                          ║        │
+│  RISK  ║ Not set up yet                                                                           ║ead .g… │
+│  WARN  ║   in one of these, ask your agent: "set up this repo for the launchpad"                  ║on 5xx  │
+│  WARN  ║   mobile-app · infra                                                                     ║rawer   │
+│  NOTE  ╟──────────────────────────────────────────────────────────────────────────────────────────╢ci ima… │
+│        ║                                ↑/↓ scroll · t / Esc close                                ║ deps   │
 │        ╚══════════════════════════════════════════════════════════════════════════════════════════╝        │
 │                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  1-5  card  tab  next  ↑↓  move  s  standup  t  tasks  :  command  r  rescan  ?  help  q  quit
+  1-5  card    tab  next    ↑↓  move    s  standup    :  command    r  rescan    ?  help    q  quit

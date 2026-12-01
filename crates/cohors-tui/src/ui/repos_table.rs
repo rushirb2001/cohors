@@ -102,21 +102,38 @@ const DROP_ORDER: [ColumnId; 6] = [
     ColumnId::Branch,
 ];
 
-/// How wide the name and the branch would have to be to show every one of them
-/// whole. On a wide terminal those two columns grow towards this, instead of
-/// the commit subject taking all the spare room while names are cut short.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What the table is asked to show beyond its designed columns: how wide the
+/// name and the branch would have to be to show every one of them whole (on a
+/// wide terminal those two columns grow towards this, instead of the commit
+/// subject taking all the spare room while names are cut short), and whether
+/// the launchpad's task count has a column at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub name: usize,
     pub branch: usize,
+    /// Whether the `tasks` column is drawn. It is a launchpad column, so it
+    /// is left out until some repository has a launchpad file (the same rule
+    /// as the dashboard's tasks card), not shown as a column of zeros.
+    pub tasks: bool,
+}
+
+impl Default for Wanted {
+    /// Nothing long to show, and every designed column present.
+    fn default() -> Self {
+        Self {
+            name: 0,
+            branch: 0,
+            tasks: true,
+        }
+    }
 }
 
 impl Wanted {
     /// Measured over the whole fleet, not only the rows in view, so the
     /// columns do not shift as the list is filtered or scrolled.
-    pub(crate) fn of(repos: &[RepoSnapshot]) -> Self {
+    pub(crate) fn of(app: &App) -> Self {
         let longest = |text: &dyn Fn(&RepoSnapshot) -> String| {
-            repos
+            app.repos
                 .iter()
                 .map(|repo| text::safe(&text(repo)).chars().count())
                 .max()
@@ -125,6 +142,7 @@ impl Wanted {
         Self {
             name: longest(&|repo| repo.name.clone()),
             branch: longest(&|repo| repo.branch.label()),
+            tasks: app.launchpad_in_use(),
         }
     }
 }
@@ -157,7 +175,12 @@ pub(crate) fn columns(kind: TableKind, text_width: usize, wanted: Wanted) -> Vec
         TableKind::Overview => &OVERVIEW_COLUMNS,
         TableKind::Detail => &DETAIL_COLUMNS,
     };
-    let mut kept: Vec<&ColumnSpec> = specs.iter().collect();
+    // The tasks column only exists once the launchpad is in use, so its width
+    // is never counted, dropped or handed out below.
+    let mut kept: Vec<&ColumnSpec> = specs
+        .iter()
+        .filter(|c| wanted.tasks || c.id != ColumnId::Tasks)
+        .collect();
     let needed = |kept: &[&ColumnSpec]| MARK_WIDTH + kept.iter().map(|c| c.min).sum::<usize>();
 
     // The detail list shows the commit subject only once the name and the
@@ -622,7 +645,7 @@ pub(crate) fn render_repos_card(
     if inner.text.height == 0 {
         return;
     }
-    let columns = columns(TableKind::Overview, inner.width(), Wanted::of(&app.repos));
+    let columns = columns(TableKind::Overview, inner.width(), Wanted::of(app));
     frame.render_widget(
         Paragraph::new(header_line(&columns, row_noun(app), theme)),
         Rect {
@@ -701,6 +724,33 @@ mod tests {
     }
 
     #[test]
+    fn the_tasks_column_is_left_out_until_the_launchpad_is_in_use() {
+        let without = Wanted {
+            tasks: false,
+            ..Wanted::default()
+        };
+        for kind in [TableKind::Overview, TableKind::Detail] {
+            for width in [44, 76, 84, 115, 140, 163] {
+                assert!(
+                    !ids(&columns(kind, width, without)).contains(&ColumnId::Tasks),
+                    "{kind:?} at {width}"
+                );
+            }
+        }
+        // Its seven columns go to the table's own text instead of staying empty.
+        let with = columns(TableKind::Overview, 115, Wanted::default());
+        let less = columns(TableKind::Overview, 115, without);
+        assert!(ids(&with).contains(&ColumnId::Tasks));
+        assert_eq!(total(&less), 115);
+        assert_eq!(less.len() + 1, with.len());
+        // The header and the rows follow the columns: no `tasks` label.
+        let theme = Theme::new(cohors_config::IconMode::Unicode, false, false);
+        let header = header_line(&less, "repository", &theme);
+        let header: String = header.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(!header.contains("tasks"), "{header}");
+    }
+
+    #[test]
     fn columns_drop_in_order_as_the_table_narrows() {
         // 80-column terminal: the commit subject goes first, then the task
         // count (card 3 already shows tasks per repository).
@@ -736,11 +786,22 @@ mod tests {
             for width in 44..260 {
                 // With nothing long to show, and with names and branches
                 // longer than any column will ever be.
+                // Each with and without the launchpad's tasks column.
                 for wanted in [
                     Wanted::default(),
                     Wanted {
                         name: 80,
                         branch: 80,
+                        tasks: true,
+                    },
+                    Wanted {
+                        tasks: false,
+                        ..Wanted::default()
+                    },
+                    Wanted {
+                        name: 80,
+                        branch: 80,
+                        tasks: false,
                     },
                 ] {
                     let cols = columns(kind, width, wanted);
@@ -759,6 +820,7 @@ mod tests {
         let long = Wanted {
             name: 35,
             branch: 19,
+            ..Wanted::default()
         };
 
         // The designed width has nothing to spare: the columns stay as drawn.
@@ -776,7 +838,15 @@ mod tests {
         assert_eq!(total(&wide), 163);
 
         // Short names take nothing they do not need.
-        let short = columns(TableKind::Overview, 163, Wanted { name: 9, branch: 4 });
+        let short = columns(
+            TableKind::Overview,
+            163,
+            Wanted {
+                name: 9,
+                branch: 4,
+                ..Wanted::default()
+            },
+        );
         assert_eq!(width_of(&short, ColumnId::Name), 24);
 
         // The detail list does the same.

@@ -16,6 +16,7 @@ mod detect;
 pub mod known;
 mod leftovers;
 mod live;
+mod message;
 mod options;
 mod overview;
 mod scanner;
@@ -28,6 +29,7 @@ pub use checkout::{Checkout, checkout_at, repository_with_worktrees_at};
 pub use detail::{DetailBundle, detail_bundle};
 pub use detect::{Candidate, candidates, detect_roots};
 pub use leftovers::leftovers;
+pub use message::{draft_messages, message_basis};
 pub use options::{options_report, sessions_for_guidance, sessions_of};
 pub use overview::{
     LaunchpadBundle, fleet_commits, launchpad_bundle, overview, overview_with_sessions,

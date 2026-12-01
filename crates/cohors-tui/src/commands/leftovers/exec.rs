@@ -105,17 +105,9 @@ pub fn bulk_blocker(option: &WorkOption) -> Option<&'static str> {
     }
 }
 
-/// The commit message a save uses when the person has not written one.
-pub fn default_message(item: &Leftover) -> String {
-    match &item.report.worktree {
-        Some(name) => format!("wip: save work left in {name}"),
-        None => format!("wip: save work in {}", item.report.repo),
-    }
-}
-
 /// Whether any step of `option` commits, and so needs a message.
 pub fn needs_message(option: &WorkOption) -> bool {
-    option.steps.iter().any(|s| s.verb == "commit")
+    option.needs_message()
 }
 
 /// Everything one item's run needs, owned, so it can go to another thread.
@@ -793,12 +785,55 @@ mod tests {
         );
     }
 
+    /// The drafted message is read from the real checkout, offered on the save
+    /// and its confirmation, and is what the commit then carries.
     #[test]
-    fn the_default_message_names_the_work() {
+    fn the_drafted_message_for_real_work_is_what_a_save_commits() {
         let f = fixture();
-        std::fs::write(f.agent.join("new.txt"), "x\n").unwrap();
-        let (item, _) = leftover_with(&f, OptionKind::Save);
-        assert_eq!(default_message(&item), "wip: save work left in agent-a");
+        std::fs::create_dir_all(f.agent.join("src/cart")).unwrap();
+        std::fs::write(f.agent.join("src/cart/empty.rs"), "x\n").unwrap();
+        let now = later();
+        let checkout =
+            cohors_fleet::checkout_at(camino::Utf8Path::from_path(&f.main).unwrap(), now).unwrap();
+        let found = cohors_fleet::leftovers(std::slice::from_ref(&checkout.repo), None, now);
+        let item = found
+            .behind
+            .into_iter()
+            .find(|l| l.report.target == "api/agent-a")
+            .expect("the worktree is on the list");
+        let save = item
+            .report
+            .options
+            .iter()
+            .find(|o| o.kind == OptionKind::Save)
+            .unwrap()
+            .clone();
+        // One file in `src/cart`: a chore on the cart, said by the file.
+        assert_eq!(
+            save.message.as_deref(),
+            Some("chore(cart): update empty.rs")
+        );
+        // Only options that commit carry one.
+        assert!(
+            item.report
+                .options
+                .iter()
+                .filter(|o| o.message.is_some())
+                .all(needs_message)
+        );
+        let choices = item.report.message_choices(&save);
+        assert_eq!(choices[0].message, "chore(cart): update empty.rs");
+        // The folder says Claude made it (`.claude/worktrees`).
+        assert_eq!(
+            choices[1].message,
+            "wip: work left by Claude on worktree-agent-a"
+        );
+        let result = run(&item, &save, &choices[0].message);
+        assert_eq!(result.status, Status::Ok, "{result:?}");
+        assert_eq!(
+            git_out(&f.remote, &["log", "-1", "--format=%s", "worktree-agent-a"]).trim(),
+            "chore(cart): update empty.rs"
+        );
     }
 
     #[test]

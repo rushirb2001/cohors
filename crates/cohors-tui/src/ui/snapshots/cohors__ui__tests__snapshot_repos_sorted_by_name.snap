@@ -8,11 +8,11 @@ expression: "render_to_string(&app, 120, 40)"
 │ ▀▐▖▀█▀▗▌▀   5 repositories. 3 have work at risk, 1 needs a look, 1 is clean.                          scanned 2m ago │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                                         
-╭─────────────────╮ ╭─────────────────╮ ╭──────────────────╮ ╭─────────────────╮ ╭─────────────────╮ ╭─────────────────╮
-│ Not backed up   │ │ Stashes         │ │ Uncommitted      │ │ Stale fetch     │ │ Open tasks      │ │ Commits 7d      │
-│ 1               │ │ 1               │ │ 15               │ │ 0               │ │ 0               │ │ 0               │
-│ 2 commits       │ │ in 1 repo       │ │ in 3 repos       │ │ all recent      │ │ no launchpad    │ │ prev week 0     │
-╰─────────────────╯ ╰─────────────────╯ ╰──────────────────╯ ╰─────────────────╯ ╰─────────────────╯ ╰─────────────────╯
+╭─────────────────────╮ ╭─────────────────────╮ ╭──────────────────────╮ ╭─────────────────────╮ ╭─────────────────────╮
+│ Not backed up       │ │ Stashes             │ │ Uncommitted          │ │ Stale fetch         │ │ Commits 7d          │
+│ 1                   │ │ 1                   │ │ 15                   │ │ 0                   │ │ 0                   │
+│ 2 commits           │ │ in 1 repo           │ │ in 3 repos           │ │ all recent          │ │ prev week 0         │
+╰─────────────────────╯ ╰─────────────────────╯ ╰──────────────────────╯ ╰─────────────────────╯ ╰─────────────────────╯
                                                                                                                         
 ╭─  1  ▶ Do next ──────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │  RISK      Check 1 repository that could not be read    Nothing else is known about legacy-billing.                  │
@@ -27,18 +27,18 @@ expression: "render_to_string(&app, 120, 40)"
 │  WARN  web-app               feat/checkout  5 commits behind, 7 uncommitted files                          20m  Pull │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                                         
-╭─  3  ✓ Open tasks  0 ──────────────────────────╮ ╭─  4  ● Commits, last 7 days  0 ───────────────────────────────────╮
-│ No launchpad files yet. Tasks appear here once │ │ No commits in the last 7 days.                                    │
-│ a repository has .cohors/repo.json.            │ │                                                                   │
-╰────────────────────────────────────────────────╯ ╰───────────────────────────────────────────────────────────────────╯
+╭─  4  ● Commits, last 7 days  0 ──────────────────────────────────────────────────────────────────────────────────────╮
+│ No commits in the last 7 days.                                                                                       │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                                         
 ╭─  5  ▤ Repositories  5  sort: name ──────────────────────────────────────────────────────────────────────────────────╮
-│        repository              branch         upstream      stg  mod  new  stash  tasks   age  last commit           │
-│▸       auth-service            main           no remote       ·    ·    ·      ·      ·    3d  chore: bump deps      │
-│  NOTE  infra                   @a1b2c3d (det… no remote       ·    ·    4      ·      ·    1w  build: pin ci image   │
-│  RISK  legacy-billing          unreadable                                                      could not read .git … │
-│  WARN  payments                main           ↑2              ·    3    1      1      ·    2h  fix: retry on 5xx     │
-│  WARN  web-app                 feat/checkout  ↓5              ·    7    ·      ·      ·   20m  wip: cart drawer      │
+│        repository              branch         upstream      stg  mod  new  stash   age  last commit                  │
+│▸       auth-service            main           no remote       ·    ·    ·      ·    3d  chore: bump deps             │
+│  NOTE  infra                   @a1b2c3d (det… no remote       ·    ·    4      ·    1w  build: pin ci image          │
+│  RISK  legacy-billing          unreadable                                               could not read .git (permis… │
+│  WARN  payments                main           ↑2              ·    3    1      1    2h  fix: retry on 5xx            │
+│  WARN  web-app                 feat/checkout  ↓5              ·    7    ·      ·   20m  wip: cart drawer             │
 │                                                                                                                      │
 ╰─  ␣  select   ⏎  detail   f  fetch   p  pull   P  push   c  commit   S  stash   o  open   /  filter   >  sort  ──────╯
-  1-5  card    tab  next    ↑↓  move    s  standup    t  tasks    :  command    r  rescan    ?  help    q  quit
+  1-5  card    tab  next    ↑↓  move    s  standup    :  command    r  rescan    ?  help    q  quit

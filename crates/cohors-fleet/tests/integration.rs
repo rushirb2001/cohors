@@ -507,3 +507,74 @@ fn a_lone_repositorys_worktrees_are_rows_and_a_fleets_are_not() {
     assert_eq!(shop.worktrees.len(), 2);
     assert!(rows.iter().all(|r| r.linked.is_none()));
 }
+
+/// First-run fixture: a home folder with dotfile clones, a repository and the
+/// worktrees Codex and Cursor made for it outside every root. Whatever the
+/// scan is rooted at (the folder that holds the code, or the whole home
+/// folder), the fleet is the repository alone, carrying its worktrees, and the
+/// names `infra` and `infra/infra` each mean one thing.
+#[test]
+fn worktrees_outside_the_roots_belong_to_their_repository_and_names_do_not_collide() {
+    let (_t, home) = tmp();
+    let git = |dir: &Utf8Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir.as_str())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let infra = home.join("code/infra");
+    make_repo(&infra);
+    make_repo(&home.join("code/web"));
+    // Dotfile and tool clones that are not work.
+    for tool in [
+        ".oh-my-zsh",
+        ".nvm",
+        ".tmux/plugins/tpm",
+        ".vim/plugged/ale",
+    ] {
+        make_repo(&home.join(tool));
+    }
+    // An agent's worktrees, outside the roots, one named like its repository.
+    let codex = home.join(".codex/worktrees/ab12/infra");
+    let cursor = home.join(".cursor/worktrees/infra/xy34");
+    std::fs::create_dir_all(codex.parent().unwrap().as_std_path()).unwrap();
+    std::fs::create_dir_all(cursor.parent().unwrap().as_std_path()).unwrap();
+    git(
+        &infra,
+        &["worktree", "add", "-q", codex.as_str(), "-b", "codex-work"],
+    );
+    git(
+        &infra,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            cursor.as_str(),
+            "-b",
+            "cursor-work",
+        ],
+    );
+    std::fs::write(codex.join("new.txt").as_std_path(), "work").unwrap();
+
+    for roots in [vec![home.join("code")], vec![home.clone()]] {
+        let roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
+        let cfg = write_config(&home, "");
+        let scanner = Scanner::new(Some(&cfg), &roots).unwrap();
+        let fleet = scanner.scan();
+        let mut names: Vec<&str> = fleet.iter().map(|s| s.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["infra", "web"], "{roots:?}");
+
+        let infra_row = fleet.iter().find(|s| s.name == "infra").unwrap();
+        assert_eq!(infra_row.worktrees.len(), 2, "{roots:?}");
+        // The repository, and one of its worktrees that happens to share its name.
+        let main = cohors_core::find_target(&fleet, "infra").unwrap();
+        assert!(main.worktree.is_none());
+        let wt = cohors_core::find_target(&fleet, "infra/infra").unwrap();
+        assert_eq!(wt.worktree().map(|w| w.name.as_str()), Some("infra"));
+        assert_eq!(wt.worktree().map(|w| w.status.total()), Some(1));
+    }
+}

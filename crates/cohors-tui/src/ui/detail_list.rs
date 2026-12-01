@@ -1,6 +1,8 @@
 //! The detail view: every repository as a two-line entry in one long list,
 //! and under it three cards about the selected one — its state, the signals
-//! that make it need attention, and its tasks and run commands.
+//! that make it need attention, and its tasks and run commands. The tasks card
+//! (and the table's `tasks` column) wait until some repository has a launchpad
+//! file, like the overview's tasks card.
 //!
 //! Opened from card 5 of the overview with Enter; `esc` goes back. Enter here
 //! opens the full drill-in (commits, branches, changed files), which is the
@@ -73,7 +75,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, now: i64, theme: &Theme
     if inner.text.height == 0 {
         return;
     }
-    let columns = columns(TableKind::Detail, inner.width(), Wanted::of(&app.repos));
+    let columns = columns(TableKind::Detail, inner.width(), Wanted::of(app));
     frame.render_widget(
         Paragraph::new(header_line(
             &columns,
@@ -216,24 +218,29 @@ fn worktree_as_row(repo: &RepoSnapshot, worktree: &cohors_core::LinkedWorktree) 
     row
 }
 
-/// Which of the three repository cards are drawn. All three when there is
-/// room; fewer on a narrow screen, always including the focused one.
-fn visible_panes(width: u16, focus: Pane) -> &'static [Pane] {
+/// Which of the repository cards are drawn. All three when there is room;
+/// fewer on a narrow screen, always including the focused one. The tasks card
+/// (`tasks`) is a launchpad card: until some repository has a launchpad file
+/// it could only say "No launchpad file", so it is left out and the other two
+/// share its room, the same rule as the overview's tasks card.
+fn visible_panes(width: u16, focus: Pane, tasks: bool) -> &'static [Pane] {
     const ALL: [Pane; 3] = [Pane::State, Pane::Signals, Pane::Tasks];
+    let all: &'static [Pane] = if tasks { &ALL } else { &ALL[..2] };
     let fit = match width {
         w if w >= 96 => 3,
         w if w >= 60 => 2,
         _ => 1,
-    };
-    let focused = ALL.iter().position(|pane| *pane == focus).unwrap_or(0);
+    }
+    .min(all.len());
+    let focused = all.iter().position(|pane| *pane == focus).unwrap_or(0);
     // Slide the window right just far enough to include the focused card.
     let start = (focused + 1).saturating_sub(fit);
-    &ALL[start..start + fit]
+    &all[start..start + fit]
 }
 
-/// The three cards about the selected repository.
+/// The cards about the selected repository.
 fn render_repo_cards(frame: &mut Frame, area: Rect, app: &App, now: i64, theme: &Theme) {
-    let panes = visible_panes(area.width, app.pane);
+    let panes = visible_panes(area.width, app.pane, app.launchpad_in_use());
     let cells = Layout::horizontal(vec![Constraint::Fill(1); panes.len()])
         .spacing(1)
         .split(area);
@@ -594,11 +601,29 @@ mod tests {
     #[test]
     fn narrow_screens_keep_the_focused_card_visible() {
         use Pane::{Signals, State, Tasks};
-        assert_eq!(visible_panes(119, Pane::List), [State, Signals, Tasks]);
-        assert_eq!(visible_panes(80, Pane::List), [State, Signals]);
-        assert_eq!(visible_panes(80, Tasks), [Signals, Tasks]);
-        assert_eq!(visible_panes(50, Pane::List), [State]);
-        assert_eq!(visible_panes(50, Signals), [Signals]);
-        assert_eq!(visible_panes(50, Tasks), [Tasks]);
+        assert_eq!(
+            visible_panes(119, Pane::List, true),
+            [State, Signals, Tasks]
+        );
+        assert_eq!(visible_panes(80, Pane::List, true), [State, Signals]);
+        assert_eq!(visible_panes(80, Tasks, true), [Signals, Tasks]);
+        assert_eq!(visible_panes(50, Pane::List, true), [State]);
+        assert_eq!(visible_panes(50, Signals, true), [Signals]);
+        assert_eq!(visible_panes(50, Tasks, true), [Tasks]);
+    }
+
+    #[test]
+    fn the_tasks_card_is_not_drawn_until_a_launchpad_file_exists() {
+        use Pane::{Signals, State, Tasks};
+        // Wide: the two that are left, not three.
+        assert_eq!(visible_panes(119, Pane::List, false), [State, Signals]);
+        assert_eq!(visible_panes(80, Pane::List, false), [State, Signals]);
+        // Narrow: one at a time, as before, and never the tasks card.
+        assert_eq!(visible_panes(50, Pane::List, false), [State]);
+        assert_eq!(visible_panes(50, Signals, false), [Signals]);
+        // A focus left on it (the last launchpad file went away) draws the
+        // first card rather than panicking.
+        assert_eq!(visible_panes(119, Tasks, false), [State, Signals]);
+        assert_eq!(visible_panes(50, Tasks, false), [State]);
     }
 }

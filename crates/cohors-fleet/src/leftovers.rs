@@ -18,7 +18,14 @@ use cohors_core::leftovers::Leftovers;
 /// be about, as for the overview's guidance.
 pub fn leftovers(snapshots: &[RepoSnapshot], home: Option<&Path>, now: i64) -> Leftovers {
     let sessions = crate::sessions_for_guidance(snapshots, home, now);
-    cohors_core::leftovers::leftovers(snapshots, &sessions, now)
+    let mut found = cohors_core::leftovers::leftovers(snapshots, &sessions, now);
+    // Each row that can be saved carries the commit message cohors drafts for
+    // it, so the screen, `cohors leftovers --json` and every confirmation
+    // start from the same one. Only rows with something to commit read git.
+    for row in found.behind.iter_mut().chain(found.here.iter_mut()) {
+        crate::message::draft_messages(&mut row.report, row.has_remote);
+    }
+    found
 }
 
 #[cfg(test)]
@@ -39,7 +46,14 @@ mod tests {
                 .iter()
                 .all(|l| l.report.repo == "web-app" || l.report.worktree.is_some())
         );
-        // With no home to read sessions from, the same list as the core's.
-        assert_eq!(found, cohors_core::leftovers::leftovers(&fleet, &[], NOW));
+        // With no home to read sessions from, the same list as the core's, but
+        // for the drafted messages (the demo's folders are not on disk, so
+        // they are drafted from nothing).
+        let mut expected = cohors_core::leftovers::leftovers(&fleet, &[], NOW);
+        for row in expected.behind.iter_mut().chain(expected.here.iter_mut()) {
+            row.report
+                .attach_drafts(&cohors_core::commit_message::Basis::default());
+        }
+        assert_eq!(found, expected);
     }
 }

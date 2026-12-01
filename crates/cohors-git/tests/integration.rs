@@ -921,19 +921,161 @@ fn bare_repos_inside_a_worktree_are_never_listed() {
     assert_eq!(found_under(&mirrors, &opts_for(&mirrors)), ["shop.git"]);
 }
 
-/// A worktree kept beside its repo (not inside it) is a checkout of its own
-/// and stays listed, as before nested discovery existed.
+/// `git worktree add <dir> -b <branch>` in `repo`, making the folders above
+/// `dir` first.
+fn add_worktree(repo: &Path, dir: &Path, branch: &str) {
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    git(
+        repo,
+        &["worktree", "add", "-q", dir.to_str().unwrap(), "-b", branch],
+    );
+}
+
+/// A worktree is a checkout of a repository, never a repository of its own: a
+/// worktree kept beside its repo, one inside it and one under a root are not
+/// listed, and what is listed is the repository, once, in the normal walk and
+/// the deep one alike.
 #[test]
-fn a_worktree_beside_its_repo_is_still_listed() {
+fn a_worktree_is_never_listed_as_a_repository_of_its_own() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let app = root.join("app");
     init_repo_with_commit(&app, "f", "1", "c");
-    git(
-        &app,
-        &["worktree", "add", "-q", "../app-feat", "-b", "feat"],
+    add_worktree(&app, &root.join("app-feat"), "feat");
+    add_worktree(&app, &app.join(".claude/worktrees/agent-a"), "agent-a");
+    assert_eq!(found_under(root, &opts_for(root)), ["app"]);
+    let mut opts = opts_for(root);
+    opts.deep = true;
+    assert_eq!(found_under(root, &opts), ["app"], "deep too");
+}
+
+/// A worktree an agent made outside every root (`~/.codex/worktrees/<id>/<repo>`)
+/// is never walked, and the repository it belongs to still carries it. Two
+/// checkouts both called `infra` are one repository and one of its worktrees,
+/// so the name does not collide.
+#[test]
+fn a_worktree_outside_the_roots_is_attached_to_its_repository_and_names_do_not_collide() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let infra = home.join("code/infra");
+    init_repo_with_commit(&infra, "f", "1", "c");
+    let codex = home.join(".codex/worktrees/ab12/infra");
+    let cursor = home.join(".cursor/worktrees/infra/xy34");
+    add_worktree(&infra, &codex, "codex-work");
+    add_worktree(&infra, &cursor, "cursor-work");
+
+    let code = home.join("code");
+    assert_eq!(found_under(&code, &opts_for(&code)), ["infra"]);
+    // The whole home folder lists it once too: the agents' folders are dotfile
+    // folders, and what is in them are worktrees besides.
+    assert_eq!(found_under(home, &opts_for(home)), ["code/infra"]);
+    // Even a root that is the worktree's own folder lists its repository.
+    assert_eq!(
+        found_under(&codex, &opts_for(&codex)),
+        [canonical(&infra).to_string()]
     );
-    assert_eq!(found_under(root, &opts_for(root)), ["app", "app-feat"]);
+
+    // The repository carries both, wherever they live.
+    let snap = snapshot_repo(&repo_ref(&canonical(&infra).into_std_path_buf()), COMMIT_TS);
+    let mut at: Vec<String> = snap
+        .worktrees
+        .iter()
+        .map(|w| w.path.as_str().to_string())
+        .collect();
+    at.sort();
+    assert_eq!(
+        at,
+        [
+            canonical(&codex).to_string(),
+            canonical(&cursor).to_string()
+        ]
+        .map(|p| p.to_string())
+    );
+    assert!(snap.worktrees.iter().any(|w| w.name == "infra"));
+}
+
+/// A worktree under a root whose repository is somewhere else stands for that
+/// repository: it is listed (once), unless the person ignored it.
+#[test]
+fn a_worktree_under_a_root_lists_its_repository_wherever_that_is() {
+    let tmp = TempDir::new().unwrap();
+    let app = tmp.path().join("elsewhere/app");
+    init_repo_with_commit(&app, "f", "1", "c");
+    let code = tmp.path().join("code");
+    add_worktree(&app, &code.join("app-feat"), "feat");
+    add_worktree(&app, &code.join("app-other"), "other");
+
+    let want = [canonical(&app).to_string()];
+    assert_eq!(found_under(&code, &opts_for(&code)), want, "listed once");
+    let mut opts = opts_for(&code);
+    opts.ignore = vec!["**/elsewhere/**".to_string()];
+    assert!(
+        found_under(&code, &opts).is_empty(),
+        "an ignored repo stays out"
+    );
+}
+
+/// A worktree whose repository has been deleted cannot be opened, so it is not
+/// listed as a repository either.
+#[test]
+fn a_worktree_whose_repository_is_gone_is_not_listed() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("code");
+    let app = tmp.path().join("gone/app");
+    init_repo_with_commit(&app, "f", "1", "c");
+    add_worktree(&app, &root.join("app-feat"), "feat");
+    std::fs::remove_dir_all(&app).unwrap();
+    assert!(root.join("app-feat/.git").is_file());
+    assert!(found_under(&root, &opts_for(&root)).is_empty());
+}
+
+/// Dotfile and tool folders are git clones, not work: a home folder as a root
+/// lists the code and none of them, normally, deeply and from memory.
+#[test]
+fn dotfile_and_tool_folders_are_never_repositories() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let tools = [
+        ".oh-my-zsh",
+        ".nvm",
+        ".tmux/plugins/tpm",
+        ".vim/plugged/ale",
+        ".cache/pkg",
+        ".local/share/tool",
+        ".cargo/registry/src/crate-1.0",
+        ".rustup/toolchains/stable",
+        "node_modules/dep",
+        "Library/Application Support/tool",
+    ];
+    for tool in tools {
+        init_repo_with_commit(&home.join(tool), "f", "1", "c");
+    }
+    init_repo_with_commit(&home.join("code/app"), "f", "1", "c");
+
+    let mut opts = opts_for(home);
+    assert_eq!(found_under(home, &opts), ["code/app"]);
+    opts.deep = true;
+    assert_eq!(found_under(home, &opts), ["code/app"], "deep too");
+    opts.known = tools
+        .iter()
+        .map(|t| home.join(t).to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(found_under(home, &opts), ["code/app"], "nor from memory");
+    assert_eq!(cohors_git::admit_known_repos(&opts).unwrap().len(), 0);
+    // The names are the rule's, spelled out.
+    assert!(cohors_git::is_tool_dir(".oh-my-zsh") && cohors_git::is_tool_dir("Library"));
+    assert!(!cohors_git::is_tool_dir("code") && !cohors_git::is_tool_dir("my.repo"));
+}
+
+/// A root is the person's own call: a root that is a dotfile folder is walked,
+/// and what is in it that is not a dotfile folder is listed.
+#[test]
+fn a_root_that_is_itself_a_dotfile_folder_is_still_walked() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join(".work");
+    init_repo_with_commit(&root.join("proj"), "f", "1", "c");
+    init_repo_with_commit(&root.join(".hidden-inside"), "f", "1", "c");
+    assert_eq!(found_under(&root, &opts_for(&root)), ["proj"]);
 }
 
 /// A repo *below* a root is not entered by default (stop_at_repo); the deep

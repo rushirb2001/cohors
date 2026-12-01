@@ -7,6 +7,7 @@ pub mod hook;
 pub mod launchpad;
 pub mod leftovers;
 pub mod look;
+pub mod message;
 pub mod next;
 pub mod options;
 pub mod pick;
@@ -103,7 +104,7 @@ pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
                 }
             }
         } else {
-            found.into_iter().map(|f| f.row.label).collect()
+            folder_labels(found)
         }
     } else {
         cli.root.clone()
@@ -155,8 +156,37 @@ pub fn init(cli: &Cli, force: bool, yes: bool) -> Result<()> {
             dim(color, &format!("The old config is kept as {kept}"))
         );
     }
-    // The folders are set; the other half of setup is the agent asking.
-    connect::offer(connect::When::Always, color);
+    // The folders are set; the other half of setup is the agent asking. Setup
+    // itself has worked, so when the offer cannot start it says why and init
+    // still succeeds.
+    if let Err(why) = connect::offer(connect::When::Always, color) {
+        println!("\n  {}", dim(color, &why));
+    }
+    Ok(())
+}
+
+/// `cohors connect`: connect your AI agents to cohors, or with `--remove` take
+/// cohors out of them. It is a list at a terminal and says so when there is
+/// none.
+pub fn connect_agents(remove: bool) -> Result<()> {
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        eprintln!(
+            "cohors: `cohors connect` shows a list to tick, so it needs a terminal. Register the server by hand instead: `claude mcp add cohors -- <path to cohors> mcp`."
+        );
+        return Err(ExitCode(1).into());
+    }
+    let color = wants_color(true);
+    let started = if remove {
+        connect::remove(color)
+    } else {
+        connect::offer(connect::When::Always, color)
+    };
+    // A command that was asked for never ends with no output: when it could
+    // not start, the reason goes to stderr and the exit code says it failed.
+    if let Err(why) = started {
+        eprintln!("cohors: {why}");
+        return Err(ExitCode(1).into());
+    }
     Ok(())
 }
 
@@ -317,6 +347,7 @@ pub fn config(cli: &Cli, action: Option<&crate::cli::ConfigAction>) -> Result<()
                     label: root.clone(),
                     note: "watched now".into(),
                     on: true,
+                    locked: false,
                 })
                 .collect();
             for found in found_folders(home.as_deref()) {
@@ -422,6 +453,7 @@ fn found_folders(home: Option<&camino::Utf8Path>) -> Vec<Found> {
                 label: c.root,
                 note: plural(c.repos, "repository", "repositories"),
                 on: true,
+                locked: false,
             },
             repos: c.repos,
         })
@@ -449,12 +481,26 @@ fn found_folders(home: Option<&camino::Utf8Path>) -> Vec<Found> {
                     label: root,
                     note: "where you are now".into(),
                     on: true,
+                    locked: false,
                 },
                 repos: 0,
             });
         }
     }
     rows
+}
+
+/// The folders of `found`, as the roots they are written into a config as.
+fn folder_labels(found: Vec<Found>) -> Vec<String> {
+    found.into_iter().map(|f| f.row.label).collect()
+}
+
+/// The roots a first run without a config scans: exactly the folders
+/// `cohors init` proposes (the one function, [`found_folders`], picks them for
+/// both), so a first `cohors` shows what `cohors init` would have offered to
+/// watch, and never the home folder itself with every tool's clones in it.
+fn first_run_roots(home: Option<&camino::Utf8Path>) -> Vec<String> {
+    folder_labels(found_folders(home))
 }
 
 /// `cohors scan` — discover + snapshot all repos and report them.
@@ -1665,6 +1711,7 @@ pub const COMMAND_GROUPS: &[(&str, &str, &[&str])] = &[
         &[
             "init",
             "config",
+            "connect",
             "install",
             "update",
             "doctor",
@@ -1955,8 +2002,16 @@ pub fn run_action(
         None => repos.join(" "),
     };
 
+    // At a terminal, a commit with no `-m` is a question, not a mistake: the
+    // person is offered the drafted message, a placeholder and their own (see
+    // `message`). A script or an agent has no terminal and passes `-m`.
+    let offer_messages = matches!(&action, CliAction::Commit(m, _) if m.as_deref().is_none_or(|m| m.trim().is_empty()))
+        && (select.is_some() || !repos.is_empty())
+        && should_ask(dry_run, json, yes);
+
     // A selector but no usable message is a mistake, not a question: name it.
     if (select.is_some() || !repos.is_empty())
+        && !offer_messages
         && let CliAction::Commit(message, _) = &action
         && message.as_deref().is_none_or(|m| m.trim().is_empty())
     {
@@ -1965,7 +2020,7 @@ pub fn run_action(
     }
     // No repos named at all is a question, not an error: say what this verb
     // does and how to choose repos, rather than a bare "required argument".
-    if (select.is_none() && repos.is_empty()) || action.missing_arg() {
+    if (select.is_none() && repos.is_empty()) || (action.missing_arg() && !offer_messages) {
         print!(
             "{}",
             action_guide(verb, action.arg_hint(), does, safety, color)
@@ -2084,6 +2139,10 @@ pub fn run_action(
         return Ok(());
     }
 
+    // The message each repo commits with, when the person is asked which: the
+    // drafted one, a placeholder or their own, chosen before the yes.
+    let mut chosen_messages: HashMap<String, String> = HashMap::new();
+
     // At a terminal, nothing changes until the person has seen what will and
     // said yes (ADR-069). `--yes`, and scripts, go straight on.
     if should_ask(dry_run, json, yes) {
@@ -2092,6 +2151,27 @@ pub fn run_action(
             section(&format!("will {verb}"), &format!("{n} repo{plural}"), color)
         );
         print_targets(&targets, Some(&action), color);
+        if offer_messages {
+            let now = now_secs();
+            let offers: Vec<message::Offer> = targets
+                .iter()
+                .map(|s| message::offer_for(&snapshots, s, now))
+                .collect();
+            let picked = message::ask(
+                &offers,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout(),
+                color,
+            )?;
+            let Some(picked) = picked else {
+                println!("\n  {}\n", dim(color, "Nothing done."));
+                return Ok(());
+            };
+            for (s, text) in targets.iter().zip(picked) {
+                chosen_messages.insert(s.id.0.clone(), text);
+            }
+            println!();
+        }
         if !confirm(&action.question(n), color) {
             println!("  {}\n", dim(color, "Nothing done."));
             return Ok(());
@@ -2145,6 +2225,8 @@ pub fn run_action(
         let now = now_secs();
         let action = action.clone();
         let tx = tx.clone();
+        // The message the person picked for this repo, when they were asked.
+        let picked_message = chosen_messages.get(&s.id.0).cloned();
         started += 1;
         cohors_actions::spawn_bounded(move || {
             use cohors_actions::Outcome;
@@ -2155,7 +2237,10 @@ pub fn run_action(
                 // Guarded above: a commit with no message never gets here.
                 CliAction::Commit(message, opts) => cohors_actions::commit_row(
                     &row,
-                    message.as_deref().unwrap_or_default(),
+                    picked_message
+                        .as_deref()
+                        .or(message.as_deref())
+                        .unwrap_or_default(),
                     *opts,
                     &row.worktrees,
                     now,
@@ -3636,13 +3721,39 @@ fn prompt_launch() -> Result<bool> {
 /// An empty scan skips the screen: the dashboard's own empty state explains
 /// what to do (and offers to adopt the folders it detected).
 fn launch(scanner: &crate::scan::Scanner, roots: &[String], first_run: bool) -> Result<Onboard> {
+    let chose = launch_screens(scanner, roots, first_run)?;
+    // The very first run asks, once, which AI agents should have cohors. It
+    // asks last: after the start screen and the leftovers screen have shown
+    // what cohors found, which is what the person came to see, and only when
+    // they are going on (a quit is a person who is done). Nothing in the list
+    // is ticked for them.
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if asks_for_agents(first_run, &chose, interactive) {
+        // Unasked, so it never reports a failure to start: it is always `Ok`.
+        let _ = connect::offer(
+            connect::When::Once,
+            wants_color(std::io::stdout().is_terminal()),
+        );
+    }
+    Ok(chose)
+}
+
+/// Whether the first-run offer to connect the AI agents comes now: only on a
+/// first run, only for a person at a terminal, and only once the screens have
+/// been seen and they are going on to the dashboard.
+fn asks_for_agents(first_run: bool, chose: &Onboard, interactive: bool) -> bool {
+    first_run && interactive && matches!(chose, Onboard::Proceed)
+}
+
+/// The start screen and, after it, the leftovers screen: what [`launch`] shows
+/// before it asks anything.
+fn launch_screens(
+    scanner: &crate::scan::Scanner,
+    roots: &[String],
+    first_run: bool,
+) -> Result<Onboard> {
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let color = wants_color(std::io::stdout().is_terminal());
-
-    // The very first run asks, once, which AI agents should have cohors.
-    if first_run && interactive {
-        connect::offer(connect::When::Once, color);
-    }
 
     // Discovery walks the disk, which on a large fleet is a beat or two of
     // silence. Say what is happening, then wipe the line.
@@ -4042,15 +4153,21 @@ fn launch_full(screen: &str) -> Result<bool> {
     Ok(open)
 }
 
-/// First run of a bare `cohors` (no `--root`, no config). cohors auto-detects
-/// where the user keeps repos (the super fleet). When nothing is found it
-/// prints guidance instead of launching an empty dashboard.
+/// First run of a bare `cohors` (no `--root`, no config). cohors looks for
+/// where the user keeps repos and scans exactly the folders `cohors init`
+/// would propose ([`first_run_roots`]), not the folder the command was typed
+/// in. When nothing is found it prints guidance instead of launching an empty
+/// dashboard. Returns what the person chose and the scanner to run on, which
+/// is scoped to those folders.
 ///
 /// `watch` skips the launch screen. `--watch` is a live-monitoring mode people
 /// re-run in a loop, so a "press Enter" gate there is a keypress on every
 /// iteration. The empty-fleet guard still applies: watching nothing is worse
 /// than being told why.
-fn onboard(scanner: &Arc<crate::scan::Scanner>, cli: &Cli) -> Result<Onboard> {
+fn onboard(
+    scanner: &Arc<crate::scan::Scanner>,
+    cli: &Cli,
+) -> Result<(Onboard, Arc<crate::scan::Scanner>)> {
     let watch = cli.watch;
     let home = cohors_config::paths::home_dir().ok();
     let detected = cohors_fleet::detect_roots(home.as_deref());
@@ -4062,18 +4179,34 @@ fn onboard(scanner: &Arc<crate::scan::Scanner>, cli: &Cli) -> Result<Onboard> {
         let at_terminal = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
         if at_terminal && !found_folders(home.as_deref()).is_empty() {
             init(cli, false, false)?;
-            return Ok(Onboard::Quit);
+            return Ok((Onboard::Quit, Arc::clone(scanner)));
         }
         let color = wants_color(std::io::stdout().is_terminal());
         print!("{}", tui_welcome(&scanner.roots(), color));
         let _ = std::io::stdout().flush();
-        return Ok(Onboard::Quit);
+        return Ok((Onboard::Quit, Arc::clone(scanner)));
     }
+    // The same folders `cohors init` proposes, so the first run and the second
+    // (after init) look at one fleet.
+    let roots = first_run_roots(home.as_deref());
+    let scanner = if roots.is_empty() {
+        Arc::clone(scanner)
+    } else {
+        let config = cli.config.as_deref().map(Utf8Path::new);
+        Arc::new(crate::scan::Scanner::new_allowing_missing_config(
+            config, &roots,
+        )?)
+    };
     if watch {
-        return Ok(Onboard::Proceed);
+        return Ok((Onboard::Proceed, scanner));
     }
-    let roots: Vec<String> = detected.iter().map(|r| crate::ui::abbrev_home(r)).collect();
-    launch(scanner, &roots, true)
+    let shown: Vec<String> = scanner
+        .roots()
+        .iter()
+        .map(|r| crate::ui::abbrev_home(r))
+        .collect();
+    let chose = launch(&scanner, &shown, true)?;
+    Ok((chose, scanner))
 }
 
 /// `cohors --root <dir>`: the launch screen for the folder(s) named. As with
@@ -4258,8 +4391,8 @@ pub fn run_tui(cli: &Cli) -> Result<()> {
         scanner
     } else {
         match onboard(&scanner, cli)? {
-            Onboard::Proceed => scanner,
-            Onboard::Quit => return Ok(()),
+            (Onboard::Proceed, scanner) => scanner,
+            (Onboard::Quit, _) => return Ok(()),
         }
     };
 
@@ -4517,6 +4650,61 @@ pub fn run_mcp(cli: &Cli, caps: cohors_mcp::Caps) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A first run without a config scans the folders `cohors init` would
+    /// propose (one function picks them for both), and never the home folder,
+    /// a dotfile folder or a tool's.
+    #[test]
+    fn a_first_run_scans_exactly_the_folders_init_proposes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Utf8Path::from_path(tmp.path()).unwrap();
+        for dir in [
+            "code/app",
+            "code/org/lib",
+            "work/clients/acme/api",
+            ".oh-my-zsh",
+            ".nvm",
+            ".tmux/plugins/tpm",
+            ".vim/plugged/ale",
+            "Library/tool",
+            "node_modules/dep",
+        ] {
+            std::fs::create_dir_all(tmp.path().join(dir).join(".git")).unwrap();
+        }
+        let roots = first_run_roots(Some(home));
+        // The list init's picker shows, in its order.
+        assert_eq!(roots, folder_labels(found_folders(Some(home))));
+        assert_eq!(roots[..2], ["~/code", "~/work/clients/acme"]);
+        // Nothing that is the home folder or a tool's.
+        for root in &roots {
+            assert_ne!(root, "~");
+            assert!(
+                !root.starts_with("~/.")
+                    && !root.contains("Library")
+                    && !root.contains("node_modules"),
+                "{root}"
+            );
+        }
+    }
+
+    /// The agents are asked about after the start screen and the leftovers
+    /// screen, never before them, and not of someone who has quit.
+    #[test]
+    fn the_agents_are_asked_about_last_and_only_on_a_first_run_that_goes_on() {
+        assert!(asks_for_agents(true, &Onboard::Proceed, true));
+        assert!(
+            !asks_for_agents(true, &Onboard::Quit, true),
+            "a quit is done"
+        );
+        assert!(
+            !asks_for_agents(false, &Onboard::Proceed, true),
+            "once, on the first run"
+        );
+        assert!(
+            !asks_for_agents(true, &Onboard::Proceed, false),
+            "never off a terminal"
+        );
+    }
 
     #[test]
     fn json_passthrough() {

@@ -8,11 +8,11 @@ expression: "render_to_string(&app, 120, 40)"
 │ ▀▐▖▀█▀▗▌▀   5 repositories. Working out what needs you…                                               scanned 2m ago │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                                         
-╭─────────────────╮ ╭─────────────────╮ ╭──────────────────╮ ╭─────────────────╮ ╭─────────────────╮ ╭─────────────────╮
-│ Not backed up   │ │ Stashes         │ │ Uncommitted      │ │ Stale fetch     │ │ Open tasks      │ │ Commits 7d      │
-│ …               │ │ …               │ │ …                │ │ …               │ │ …               │ │ …               │
-│                 │ │                 │ │                  │ │                 │ │                 │ │                 │
-╰─────────────────╯ ╰─────────────────╯ ╰──────────────────╯ ╰─────────────────╯ ╰─────────────────╯ ╰─────────────────╯
+╭─────────────────────╮ ╭─────────────────────╮ ╭──────────────────────╮ ╭─────────────────────╮ ╭─────────────────────╮
+│ Not backed up       │ │ Stashes             │ │ Uncommitted          │ │ Stale fetch         │ │ Commits 7d          │
+│ …                   │ │ …                   │ │ …                    │ │ …                   │ │ …                   │
+│                     │ │                     │ │                      │ │                     │ │                     │
+╰─────────────────────╯ ╰─────────────────────╯ ╰──────────────────────╯ ╰─────────────────────╯ ╰─────────────────────╯
                                                                                                                         
 ╭─  1  ▶ Do next ──────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Working out what needs you…                                                                                          │
@@ -22,17 +22,17 @@ expression: "render_to_string(&app, 120, 40)"
 │ Working out what needs you…                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                                         
-╭─  3  ✓ Open tasks ─────────────────────────────╮ ╭─  4  ● Commits, last 7 days ──────────────────────────────────────╮
-│ Working out what needs you…                    │ │ Working out what needs you…                                       │
-╰────────────────────────────────────────────────╯ ╰───────────────────────────────────────────────────────────────────╯
+╭─  4  ● Commits, last 7 days ─────────────────────────────────────────────────────────────────────────────────────────╮
+│ Working out what needs you…                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                                         
 ╭─  5  ▤ Repositories  5 ──────────────────────────────────────────────────────────────────────────────────────────────╮
-│        repository              branch         upstream      stg  mod  new  stash  tasks   age  last commit           │
-│        legacy-billing          unreadable                                                      could not read .git … │
-│        payments                main           ↑2              ·    3    1      1           2h  fix: retry on 5xx     │
-│        web-app                 feat/checkout  ↓5              ·    7    ·      ·          20m  wip: cart drawer      │
-│        infra                   @a1b2c3d (det… no remote       ·    ·    4      ·           1w  build: pin ci image   │
-│        auth-service            main           no remote       ·    ·    ·      ·           3d  chore: bump deps      │
+│        repository              branch         upstream      stg  mod  new  stash   age  last commit                  │
+│        legacy-billing          unreadable                                               could not read .git (permis… │
+│        payments                main           ↑2              ·    3    1      1    2h  fix: retry on 5xx            │
+│        web-app                 feat/checkout  ↓5              ·    7    ·      ·   20m  wip: cart drawer             │
+│        infra                   @a1b2c3d (det… no remote       ·    ·    4      ·    1w  build: pin ci image          │
+│        auth-service            main           no remote       ·    ·    ·      ·    3d  chore: bump deps             │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -41,4 +41,4 @@ expression: "render_to_string(&app, 120, 40)"
 │                                                                                                                      │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  1-5  card    tab  next    ↑↓  move    s  standup    t  tasks    :  command    r  rescan    ?  help    q  quit
+  1-5  card    tab  next    ↑↓  move    s  standup    :  command    r  rescan    ?  help    q  quit

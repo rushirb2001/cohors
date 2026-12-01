@@ -1,0 +1,34 @@
+---
+source: crates/cohors-tui/src/ui/tests.rs
+expression: screen
+---
+╭─  5  ▤ Repositories  5 ──────────────────────────────────────────────────────╮
+│        repository      branch    upstream      stg  mod  new   fetched   age │
+│▸ RISK  legacy-billing  unreadable                                            │
+│  WARN  payments        main      ↑2              ·    3    1              2h │
+│  WARN  web-app         feat/che… ↓5              ·    7    ·             20m │
+│  NOTE  infra           @a1b2c3d… no remote       ·    ·    4              1w │
+│        auth-service    main      no remote       ·    ·    ·              3d │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰─  ␣  select   f  fetch   p  pull   P  push   c  commit   S  stash  ──────────╯
+╭─ legacy-billing  state ──────────────╮ ╭─ signals ───────────────────────────╮
+│ This repository could not be read.   │ │ ▲ Could not be read                 │
+│ could not read .git (permission      │ │                                     │
+│ denied)                              │ │ path                                │
+│                                      │ │ /repos/legacy-billing               │
+│                                      │ │                                     │
+│                                      │ │                                     │
+│                                      │ │                                     │
+│                                      │ │                                     │
+╰─  d  changes  ───────────────────────╯ ╰─  f  fetch  ────────────────────────╯
+  ↑↓  move  ⏎  full detail  tab  next card  :  command  ?  help  q  quit

@@ -134,6 +134,21 @@ pub struct WorkOption {
     /// when it is the one that made the work. `None` for every other option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// For an option that commits (save, save and remove, commit): the commit
+    /// message cohors drafted from the work, offline (see
+    /// [`crate::commit_message`]). It is the first of the messages a
+    /// confirmation offers, and an agent can pass it to the `commit` tool as
+    /// it is. `None` until an adapter that can read the work has filled it in
+    /// ([`attach_drafts`]), and for every option that does not commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl WorkOption {
+    /// Whether any step commits, so a message is needed.
+    pub fn needs_message(&self) -> bool {
+        self.steps.iter().any(|s| s.verb == "commit")
+    }
 }
 
 /// Who made a worktree.
@@ -664,6 +679,7 @@ impl Draft {
             touches_remote: self.touches_remote,
             removes_files: self.removes_files,
             request: self.request,
+            message: None,
         }
     }
 }
@@ -1111,6 +1127,50 @@ pub fn report(target: &Target<'_>, sessions: &[AgentSession], now: i64) -> Optio
         state: state_line(target),
         session: session.cloned(),
         options: options(target, session, now),
+    }
+}
+
+impl OptionsReport {
+    /// Whether any of the options commits, which is when what the work holds
+    /// is worth reading to draft a message.
+    pub fn needs_message(&self) -> bool {
+        self.options.iter().any(WorkOption::needs_message)
+    }
+
+    /// Put the drafted commit message on every option that commits. The
+    /// drafting is [`crate::commit_message::draft`]; `basis` is what an
+    /// adapter read from the checkout and the agent's conversation, which this
+    /// pure crate cannot read itself. Safe to call twice: the second call
+    /// replaces the first.
+    pub fn attach_drafts(&mut self, basis: &crate::commit_message::Basis) {
+        if !self.needs_message() {
+            return;
+        }
+        let drafted = crate::commit_message::draft(basis);
+        for option in self.options.iter_mut().filter(|o| o.needs_message()) {
+            option.message = Some(drafted.clone());
+        }
+    }
+
+    /// The messages a confirmation of `option` offers: the drafted one first
+    /// (the default), the placeholder, and a blank for the person's own.
+    /// Empty for an option that does not commit.
+    pub fn message_choices(
+        &self,
+        option: &WorkOption,
+    ) -> Vec<crate::commit_message::MessageChoice> {
+        if !option.needs_message() {
+            return Vec::new();
+        }
+        // Not drafted (an adapter that could not read the work): say only what
+        // is certain, so the default is still a message that is never wrong.
+        let drafted = option.message.clone().unwrap_or_else(|| {
+            crate::commit_message::wip(
+                crate::commit_message::agent_name(self.maker),
+                self.branch.as_deref(),
+            )
+        });
+        crate::commit_message::choices(&drafted, self.maker, self.branch.as_deref())
     }
 }
 
@@ -2030,6 +2090,123 @@ mod tests {
         };
         assert_eq!(report(&main, &[], NOW).maker, None);
         assert_eq!(state_line(&main), "nothing left to save");
+    }
+
+    // ── the commit message an option offers ─────────────────────────────────
+
+    fn basis() -> crate::commit_message::Basis {
+        crate::commit_message::Basis {
+            subjects: vec!["feat(cart): add an empty state".to_string()],
+            title: Some("Finish the empty cart".to_string()),
+            paths: vec!["src/cart/Empty.tsx".to_string()],
+        }
+    }
+
+    #[test]
+    fn only_the_options_that_commit_carry_a_drafted_message() {
+        let s = claude_session();
+        let r = repo(true, vec![wt(3, 0, Some(2 * HOUR), DAY)]);
+        let target = Target::linked(&r, &r.worktrees[0]);
+        let mut rep = report(&target, std::slice::from_ref(&s), NOW);
+        assert!(rep.needs_message());
+        assert!(rep.options.iter().all(|o| o.message.is_none()));
+        rep.attach_drafts(&basis());
+        for option in &rep.options {
+            // Save and save-and-remove commit; hand back, stash and open do not.
+            assert_eq!(
+                option.message.is_some(),
+                option.needs_message(),
+                "{:?}",
+                option.kind
+            );
+        }
+        let kinds_with: Vec<OptionKind> = rep
+            .options
+            .iter()
+            .filter(|o| o.message.is_some())
+            .map(|o| o.kind)
+            .collect();
+        assert_eq!(kinds_with, [OptionKind::Save, OptionKind::SaveAndRemove]);
+        // One drafted message, the same on both.
+        assert_eq!(
+            rep.options
+                .iter()
+                .filter_map(|o| o.message.as_deref())
+                .collect::<Vec<_>>(),
+            ["feat(cart): finish the empty cart"; 2]
+        );
+    }
+
+    #[test]
+    fn a_report_with_nothing_to_commit_is_left_as_it_is() {
+        let r = repo(true, vec![wt(0, 2, Some(2 * HOUR), DAY)]);
+        let target = Target::linked(&r, &r.worktrees[0]);
+        let mut rep = report(&target, &[], NOW);
+        assert!(!rep.needs_message());
+        let before = rep.clone();
+        rep.attach_drafts(&basis());
+        assert_eq!(rep, before);
+    }
+
+    #[test]
+    fn a_confirmation_offers_the_draft_the_placeholder_and_a_blank_in_that_order() {
+        use crate::commit_message::MessageKind;
+        let s = claude_session();
+        let r = repo(true, vec![wt(3, 0, Some(2 * HOUR), DAY)]);
+        let target = Target::linked(&r, &r.worktrees[0]);
+        let mut rep = report(&target, std::slice::from_ref(&s), NOW);
+        rep.attach_drafts(&basis());
+        let save = rep
+            .options
+            .iter()
+            .find(|o| o.kind == OptionKind::Save)
+            .unwrap()
+            .clone();
+        let got = rep.message_choices(&save);
+        assert_eq!(
+            got.iter().map(|c| c.kind).collect::<Vec<_>>(),
+            [MessageKind::Drafted, MessageKind::Wip, MessageKind::Own]
+        );
+        assert_eq!(got[0].message, "feat(cart): finish the empty cart");
+        assert_eq!(
+            got[1].message,
+            "wip: work left by Claude on worktree-agent-a"
+        );
+        // An option that does not commit offers no message.
+        let open = rep
+            .options
+            .iter()
+            .find(|o| o.kind == OptionKind::Open)
+            .unwrap();
+        assert!(rep.message_choices(open).is_empty());
+    }
+
+    #[test]
+    fn without_a_draft_the_default_is_the_placeholder_that_is_never_wrong() {
+        let r = repo(true, vec![wt(3, 0, Some(2 * HOUR), DAY)]);
+        let target = Target::linked(&r, &r.worktrees[0]);
+        let rep = report(&target, &[], NOW);
+        let save = rep
+            .options
+            .iter()
+            .find(|o| o.kind == OptionKind::Save)
+            .unwrap();
+        let got = rep.message_choices(save);
+        assert_eq!(got[0].message, got[1].message);
+        assert!(got[0].message.starts_with("wip: work left"));
+    }
+
+    #[test]
+    fn the_drafted_message_round_trips_through_json_and_is_left_out_when_absent() {
+        let r = repo(true, vec![wt(3, 0, Some(2 * HOUR), DAY)]);
+        let target = Target::linked(&r, &r.worktrees[0]);
+        let mut rep = report(&target, &[], NOW);
+        let bare = serde_json::to_value(&rep).unwrap().to_string();
+        assert!(!bare.contains("\"message\""), "{bare}");
+        rep.attach_drafts(&basis());
+        let json = serde_json::to_string(&rep).unwrap();
+        assert!(json.contains("\"message\":\"feat(cart)"), "{json}");
+        assert_eq!(serde_json::from_str::<OptionsReport>(&json).unwrap(), rep);
     }
 
     // ── the guide a "Do next" step carries ──────────────────────────────────

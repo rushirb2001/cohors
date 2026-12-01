@@ -19,6 +19,9 @@ pub struct Row {
     pub note: String,
     /// Whether it is ticked.
     pub on: bool,
+    /// It cannot be ticked (an agent that is not installed): it is listed, with
+    /// its note saying why, and no key or click changes it.
+    pub locked: bool,
 }
 
 /// A key, already reduced to what the list understands.
@@ -47,6 +50,8 @@ pub enum Step {
 pub struct Picker {
     rows: Vec<Row>,
     cursor: usize,
+    /// What is being chosen, for the line that asks for at least one.
+    noun: &'static str,
 }
 
 impl Picker {
@@ -57,7 +62,23 @@ impl Picker {
             row.label.retain(|c| !c.is_control());
             row.note.retain(|c| !c.is_control());
         }
-        Self { rows, cursor: 0 }
+        // A row that cannot be ticked never starts ticked.
+        for row in &mut rows {
+            if row.locked {
+                row.on = false;
+            }
+        }
+        Self {
+            rows,
+            cursor: 0,
+            noun: "folder",
+        }
+    }
+
+    /// Say `agent` (not `folder`) in the line that asks for at least one.
+    pub fn noun(mut self, noun: &'static str) -> Self {
+        self.noun = noun;
+        self
     }
 
     /// Apply one key. Confirming with nothing ticked does nothing: a config
@@ -68,11 +89,17 @@ impl Picker {
             Key::Up => self.cursor = self.cursor.saturating_sub(1),
             Key::Down => self.cursor = (self.cursor + 1).min(last),
             Key::Toggle => {
-                if let Some(row) = self.rows.get_mut(self.cursor) {
+                if let Some(row) = self.rows.get_mut(self.cursor)
+                    && !row.locked
+                {
                     row.on = !row.on;
                 }
             }
-            Key::All => self.rows.iter_mut().for_each(|r| r.on = true),
+            Key::All => self
+                .rows
+                .iter_mut()
+                .filter(|r| !r.locked)
+                .for_each(|r| r.on = true),
             Key::Nothing => self.rows.iter_mut().for_each(|r| r.on = false),
             Key::Confirm if self.rows.iter().any(|r| r.on) => return Step::Done,
             Key::Cancel => return Step::Cancelled,
@@ -141,7 +168,10 @@ impl Picker {
             .enumerate()
             .map(|(i, row)| {
                 let here = i == self.cursor;
-                let mark = if row.on {
+                let mark = if row.locked {
+                    // Listed, but not for ticking.
+                    paint("2", "[-]")
+                } else if row.on {
                     format!(
                         "{}{}{}",
                         paint("2", "["),
@@ -153,7 +183,8 @@ impl Picker {
                 };
                 let label = format!("{:<width$}", row.label);
                 let label = match (here, row.on) {
-                    (true, _) => paint("1", &label),
+                    (true, _) if !row.locked => paint("1", &label),
+                    (true, _) => paint("2", &label),
                     (false, true) => label,
                     (false, false) => paint("2", &label),
                 };
@@ -181,14 +212,21 @@ impl Picker {
             })
             .collect();
         let ticked = self.rows.iter().filter(|r| r.on).count();
+        let tickable = self.rows.iter().filter(|r| !r.locked).count();
         out.push(String::new());
         out.push(if ticked == 0 {
-            format!("  {}", paint("33", "Tick at least one folder to continue."))
+            format!(
+                "  {}",
+                paint(
+                    "33",
+                    &format!("Tick at least one {} to continue.", self.noun)
+                )
+            )
         } else {
             format!(
                 "  {} {}",
                 paint(&brand, &ticked.to_string()),
-                paint("2", &format!("of {} ticked", self.rows.len()))
+                paint("2", &format!("of {tickable} ticked"))
             )
         });
         out
@@ -494,6 +532,7 @@ mod tests {
                 label: label.into(),
                 note: note.into(),
                 on: true,
+                locked: false,
             })
             .collect(),
         )
@@ -555,6 +594,47 @@ mod tests {
         }
         // A click on a band button is one of the keys the band names.
         assert_eq!(BAND_KEYS[3], ("enter", "save"));
+    }
+
+    /// A row that cannot be ticked (an agent that is not installed) is shown
+    /// with its reason and is untouched by every key, a click included.
+    #[test]
+    fn a_locked_row_is_listed_but_nothing_ticks_it() {
+        let mut p = Picker::new(vec![
+            Row {
+                label: "Claude Code".into(),
+                note: "claude mcp add".into(),
+                on: true, // starts ticked, but it is locked: it is unticked
+                locked: true,
+            },
+            Row {
+                label: "Codex".into(),
+                note: "codex mcp add".into(),
+                on: false,
+                locked: false,
+            },
+        ])
+        .noun("agent");
+        assert!(p.chosen().is_empty(), "a locked row is never ticked");
+        p.key(Key::Toggle);
+        assert!(p.chosen().is_empty());
+        p.key(Key::All);
+        assert_eq!(p.chosen(), ["Codex"], "all ticks only what can be ticked");
+        p.go_to(0);
+        p.key(Key::Toggle);
+        assert_eq!(p.chosen(), ["Codex"]);
+        let lines = p.lines(false);
+        assert!(lines[0].contains("[-] Claude Code"), "{lines:?}");
+        assert!(lines[1].contains("[x] Codex"), "{lines:?}");
+        assert!(lines.last().unwrap().contains("1 of 1 ticked"), "{lines:?}");
+        // With nothing ticked the line asks for an agent, not a folder.
+        p.key(Key::Nothing);
+        assert!(
+            p.lines(false)
+                .last()
+                .unwrap()
+                .contains("Tick at least one agent to continue."),
+        );
     }
 
     #[test]

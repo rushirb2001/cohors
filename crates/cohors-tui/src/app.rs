@@ -869,6 +869,15 @@ impl App {
         let keep = self.selected_repo().map(|r| r.id.clone());
         self.overview = Some(overview);
         self.entries = entries;
+        // The tasks card is not drawn until a repository has a launchpad
+        // file: a focus left on it (the last file went away) moves on.
+        if self.focus == Card::Tasks && !self.launchpad_in_use() {
+            self.focus = Card::DoNext;
+        }
+        // The detail view's tasks card goes with it.
+        if self.pane == Pane::Tasks && !self.launchpad_in_use() {
+            self.focus_pane(Pane::List);
+        }
         if !untouched {
             self.restore_selection(keep);
         }
@@ -902,6 +911,53 @@ impl App {
             self.selected = pos;
         }
         self.clamp_selection();
+    }
+
+    /// Whether the launchpad has anything to show: some repository has a
+    /// launchpad file (`.cohors/repo.json`). Until one does, the dashboard
+    /// leaves out the tasks card, the tasks figure and the key to the board:
+    /// "0 open tasks, no launchpad files yet" would only take rows from what
+    /// there is to read. Not known until the overview is computed, and then
+    /// not drawn, so the card never appears and goes again.
+    pub fn launchpad_in_use(&self) -> bool {
+        self.overview.as_ref().is_some_and(|o| o.launchpad_in_use())
+    }
+
+    /// Whether `card` is on the overview right now: every card, except the
+    /// tasks card while the launchpad has nothing to show.
+    pub fn card_shown(&self, card: Card) -> bool {
+        card != Card::Tasks || self.launchpad_in_use()
+    }
+
+    /// Whether `pane` is drawn in the detail view right now: every pane,
+    /// except the tasks card while the launchpad has nothing to show.
+    pub fn pane_shown(&self, pane: Pane) -> bool {
+        pane != Pane::Tasks || self.launchpad_in_use()
+    }
+
+    /// The detail view's pane `step` places along from the focused one that
+    /// is on screen (Tab skips a card that is not drawn).
+    fn step_pane(&self, step: isize) -> Pane {
+        let mut pane = self.pane.cycle(step);
+        for _ in 0..Pane::ALL.len() {
+            if self.pane_shown(pane) {
+                break;
+            }
+            pane = pane.cycle(step);
+        }
+        pane
+    }
+
+    /// The card `step` places along from the focused one that is on screen.
+    fn step_focus(&self, step: isize) -> Card {
+        let mut card = self.focus.cycle(step);
+        for _ in 0..Card::ALL.len() {
+            if self.card_shown(card) {
+                break;
+            }
+            card = card.cycle(step);
+        }
+        card
     }
 
     /// Number of currently-visible repos.
@@ -1216,7 +1272,7 @@ impl App {
             }
             KeyCode::Char('x') if self.tip_on_screen() => return Some(Cmd::HideTip),
             // A number key focuses that card, from either screen.
-            KeyCode::Char(c) if Card::from_key(c).is_some() => {
+            KeyCode::Char(c) if Card::from_key(c).is_some_and(|card| self.card_shown(card)) => {
                 self.focus = Card::from_key(c).unwrap_or(self.focus);
                 self.screen = Screen::Overview;
             }
@@ -1255,8 +1311,8 @@ impl App {
 
     fn on_key_overview(&mut self, key: KeyEvent) -> Cmd {
         match key.code {
-            KeyCode::Tab => self.focus = self.focus.cycle(1),
-            KeyCode::BackTab => self.focus = self.focus.cycle(-1),
+            KeyCode::Tab => self.focus = self.step_focus(1),
+            KeyCode::BackTab => self.focus = self.step_focus(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
             KeyCode::PageDown => self.move_cursor(10),
@@ -1612,8 +1668,8 @@ impl App {
     fn on_key_repos_screen(&mut self, key: KeyEvent) -> Cmd {
         match key.code {
             KeyCode::Esc => self.screen = Screen::Overview,
-            KeyCode::Tab => self.focus_pane(self.pane.cycle(1)),
-            KeyCode::BackTab => self.focus_pane(self.pane.cycle(-1)),
+            KeyCode::Tab => self.focus_pane(self.step_pane(1)),
+            KeyCode::BackTab => self.focus_pane(self.step_pane(-1)),
             KeyCode::Down | KeyCode::Char('j') => self.move_in_detail(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_in_detail(-1),
             KeyCode::PageDown => self.move_in_detail(10),
@@ -2529,6 +2585,123 @@ mod tests {
         app.on_key(key('6'));
         app.on_key(key('0'));
         assert_eq!(app.focus, Card::Repos);
+    }
+
+    /// The sample fleet with no repository holding a launchpad file.
+    fn demo_app_without_a_launchpad() -> App {
+        let mut app = demo_app();
+        let mut overview = app.overview.clone().expect("the demo has an overview");
+        overview.figures.configured_repos = 0;
+        overview.work.clear();
+        let entries = std::mem::take(&mut app.entries);
+        app.set_overview(overview, entries);
+        assert!(!app.launchpad_in_use());
+        app
+    }
+
+    #[test]
+    fn the_detail_views_tasks_card_is_skipped_by_tab_until_a_launchpad_file_exists() {
+        // With a launchpad file somewhere, Tab visits the list and all three cards.
+        let mut app = demo_app();
+        app.screen = Screen::Repos;
+        app.pane = Pane::List;
+        assert!(app.pane_shown(Pane::Tasks));
+        let lap = |app: &mut App, key: KeyCode| -> Vec<Pane> {
+            (0..4)
+                .map(|_| {
+                    app.on_key(code(key));
+                    app.pane
+                })
+                .collect()
+        };
+        assert_eq!(
+            lap(&mut app, KeyCode::Tab),
+            [Pane::State, Pane::Signals, Pane::Tasks, Pane::List]
+        );
+
+        // With none, the tasks card is not drawn, so Tab steps over it both ways.
+        let mut app = demo_app_without_a_launchpad();
+        app.screen = Screen::Repos;
+        app.pane = Pane::List;
+        assert!(!app.pane_shown(Pane::Tasks));
+        assert!(app.pane_shown(Pane::Signals));
+        assert_eq!(
+            lap(&mut app, KeyCode::Tab),
+            [Pane::State, Pane::Signals, Pane::List, Pane::State]
+        );
+        assert_eq!(
+            lap(&mut app, KeyCode::BackTab),
+            [Pane::List, Pane::Signals, Pane::State, Pane::List]
+        );
+    }
+
+    #[test]
+    fn a_focus_on_the_detail_views_tasks_card_moves_to_the_list_when_it_goes_away() {
+        let mut app = demo_app();
+        app.screen = Screen::Repos;
+        app.pane = Pane::Tasks;
+        app.pane_scroll = 3;
+        // The last launchpad file goes away on the next scan.
+        let mut overview = app.overview.clone().expect("the demo has an overview");
+        overview.figures.configured_repos = 0;
+        overview.work.clear();
+        let entries = std::mem::take(&mut app.entries);
+        app.set_overview(overview, entries);
+        assert!(!app.launchpad_in_use());
+        assert_eq!(app.pane, Pane::List);
+        assert_eq!(app.pane_scroll, 0);
+    }
+
+    #[test]
+    fn the_tasks_card_is_skipped_by_tab_and_by_its_number_until_a_launchpad_file_exists() {
+        let app = demo_app();
+        assert!(app.launchpad_in_use());
+        assert!(app.card_shown(Card::Tasks));
+
+        let mut app = demo_app_without_a_launchpad();
+        assert!(!app.card_shown(Card::Tasks));
+        assert!(
+            Card::ALL
+                .iter()
+                .filter(|c| **c != Card::Tasks)
+                .all(|c| app.card_shown(*c))
+        );
+        // Tab and shift-tab step over it, in both directions.
+        app.on_key(key('2'));
+        app.on_key(code(KeyCode::Tab));
+        assert_eq!(app.focus, Card::Commits);
+        app.on_key(code(KeyCode::BackTab));
+        assert_eq!(app.focus, Card::AtRisk);
+        // Its number does nothing: there is no card for the focus to go to.
+        app.on_key(key('3'));
+        assert_eq!(app.focus, Card::AtRisk);
+        // Every other card is still reached by its number.
+        for (digit, card) in [
+            ('1', Card::DoNext),
+            ('4', Card::Commits),
+            ('5', Card::Repos),
+        ] {
+            app.on_key(key(digit));
+            assert_eq!(app.focus, card);
+        }
+        // A full lap of Tab never lands on it.
+        for _ in 0..Card::ALL.len() * 2 {
+            app.on_key(code(KeyCode::Tab));
+            assert_ne!(app.focus, Card::Tasks);
+        }
+    }
+
+    #[test]
+    fn a_focus_left_on_the_tasks_card_moves_on_when_the_last_launchpad_file_goes() {
+        let mut app = demo_app();
+        app.on_key(key('3'));
+        assert_eq!(app.focus, Card::Tasks);
+        let mut overview = app.overview.clone().unwrap();
+        overview.figures.configured_repos = 0;
+        overview.work.clear();
+        let entries = std::mem::take(&mut app.entries);
+        app.set_overview(overview, entries);
+        assert_eq!(app.focus, Card::DoNext);
     }
 
     #[test]

@@ -62,7 +62,12 @@ pub fn options_report(
     let sessions = home
         .map(|home| crate::agent_sessions(&rows, home, now))
         .unwrap_or_default();
-    Ok(report(&target, &sessions, now))
+    let mut report = report(&target, &sessions, now);
+    // The commit message each saving option would use, drafted offline from
+    // what the checkout holds (read only when an option commits).
+    let has_remote = target.repo.remote_url.is_some() || target.repo.upstream.is_some();
+    crate::message::draft_messages(&mut report, has_remote);
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -80,8 +85,12 @@ pub(crate) mod tests {
         let web = fleet.iter().find(|r| r.name == "web-app").unwrap();
         for wt in &web.worktrees {
             let key = format!("web-app/{}", wt.name);
-            let got = options_report(&fleet, &key, None, NOW).unwrap();
+            let mut got = options_report(&fleet, &key, None, NOW).unwrap();
             let target = find_target(&fleet, &key).unwrap();
+            // The only thing added to the core's list is the drafted message.
+            for option in &mut got.options {
+                option.message = None;
+            }
             assert_eq!(
                 got.options,
                 cohors_core::options::options(&target, None, NOW)

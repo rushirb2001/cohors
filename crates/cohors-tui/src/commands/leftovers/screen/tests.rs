@@ -100,9 +100,30 @@ fn claude_in(cwd: &str) -> AgentSession {
     }
 }
 
+/// What the fleet adapter would have read from a checkout that can be saved:
+/// the agent's own commit subjects, and the files it changed. The title is the
+/// conversation's, when one is known.
+fn draft_basis(title: Option<String>) -> cohors_core::commit_message::Basis {
+    cohors_core::commit_message::Basis {
+        subjects: changes().commits.into_iter().map(|c| c.summary).collect(),
+        title,
+        paths: vec![
+            "src/cart/Drawer.tsx".to_string(),
+            "src/cart/drawer.css".to_string(),
+        ],
+    }
+}
+
 fn loaded(repos: &[RepoSnapshot], sessions: &[AgentSession]) -> Loaded {
+    let mut found = leftovers(repos, sessions, NOW);
+    // As `cohors_fleet::leftovers` does: every row that can commit carries the
+    // message drafted for it.
+    for row in found.behind.iter_mut().chain(found.here.iter_mut()) {
+        let title = row.report.session.as_ref().map(|s| s.title.clone());
+        row.report.attach_drafts(&draft_basis(title));
+    }
     Loaded {
-        leftovers: leftovers(repos, sessions, NOW),
+        leftovers: found,
         roots: vec!["~/code".to_string(), "~/work".to_string()],
         repos: 41,
         took_ms: 212,
@@ -454,7 +475,9 @@ fn an_option_asks_before_anything_runs_and_n_cancels() {
         panic!("a confirmation is open");
     };
     assert_eq!(v.option.kind, OptionKind::Save);
-    assert_eq!(v.message, "wip: save work left in cart-drawer");
+    // The first of the messages offered is the one drafted from the work.
+    assert_eq!(v.message(), "feat(cart): build the cart drawer");
+    assert_eq!(v.chosen, 0);
     // n goes back to the options, and Esc to the list.
     s.key(c('n'));
     assert!(matches!(s.view(), View::Options(_)));
@@ -466,8 +489,8 @@ fn an_option_asks_before_anything_runs_and_n_cancels() {
 fn y_runs_exactly_the_listed_steps_with_the_message_as_edited() {
     let mut s = state(sample_loaded());
     press(&mut s, &[c('c'), c('2'), Key::Enter]);
-    // Edit the message: m, delete a word's worth, type, done.
-    press(&mut s, &[c('m')]);
+    // Edit the highlighted message: e, delete a word's worth, type, done.
+    press(&mut s, &[c('e')]);
     assert!(matches!(s.view(), View::Confirm(v) if v.editing));
     for _ in 0.."drawer".len() {
         s.key(Key::Backspace);
@@ -484,7 +507,7 @@ fn y_runs_exactly_the_listed_steps_with_the_message_as_edited() {
     assert_eq!(jobs.len(), 1);
     let job = &jobs[0];
     assert_eq!(job.address, "web-app/cart-drawer");
-    assert_eq!(job.message, "wip: save work left in cart-cart");
+    assert_eq!(job.message, "feat(cart): build the cart cart");
     // Its steps are the option's own, in order: nothing is added or re-decided.
     assert_eq!(
         job.option
@@ -505,14 +528,131 @@ fn y_runs_exactly_the_listed_steps_with_the_message_as_edited() {
 #[test]
 fn a_save_without_a_message_does_not_run() {
     let mut s = state(sample_loaded());
-    press(&mut s, &[c('c'), c('2'), Key::Enter, c('m')]);
+    press(&mut s, &[c('c'), c('2'), Key::Enter, c('e')]);
     for _ in 0..80 {
         s.key(Key::Backspace);
     }
     s.key(Key::Enter);
     assert_eq!(s.key(c('y')), Effect::None);
     assert!(s.notice.as_deref().unwrap().contains("message"));
+    // It opens the editor instead of running, so the next keys are the message.
+    assert!(matches!(s.view(), View::Confirm(v) if v.editing));
+}
+
+/// Opens the confirmation of the sample's second option of its first row: the
+/// save, with its three messages.
+fn save_confirm() -> State {
+    let mut s = state(sample_loaded());
+    press(&mut s, &[c('c'), c('2'), Key::Enter]);
+    let View::Confirm(v) = s.view() else {
+        panic!("a confirmation is open");
+    };
+    assert_eq!(v.option.kind, OptionKind::Save);
+    s
+}
+
+#[test]
+fn a_save_offers_the_draft_a_placeholder_and_a_blank_with_the_draft_chosen() {
+    use cohors_core::commit_message::MessageKind;
+    let s = save_confirm();
+    let View::Confirm(v) = s.view() else {
+        unreachable!()
+    };
+    assert_eq!(
+        v.messages.iter().map(|m| m.kind).collect::<Vec<_>>(),
+        [MessageKind::Drafted, MessageKind::Wip, MessageKind::Own]
+    );
+    assert_eq!(v.messages[0].message, "feat(cart): build the cart drawer");
+    assert_eq!(
+        v.messages[1].message,
+        "wip: work left by Claude on worktree-cart-drawer"
+    );
+    assert_eq!(v.messages[2].message, "");
+    assert_eq!(v.chosen, 0);
+    // A hand back or an open commits nothing, so it offers no message.
+    let mut s = state(sample_loaded());
+    press(&mut s, &[c('c'), Key::Enter]);
+    assert!(matches!(s.view(), View::Confirm(v) if v.messages.is_empty()));
+}
+
+#[test]
+fn up_and_down_and_digits_choose_the_message_a_yes_commits_with() {
+    let mut s = save_confirm();
+    press(&mut s, &[Key::Down]);
+    assert!(matches!(s.view(), View::Confirm(v) if v.chosen == 1));
+    // It stops at the ends.
+    press(&mut s, &[Key::Down, Key::Down, Key::Up]);
+    assert!(matches!(s.view(), View::Confirm(v) if v.chosen == 1));
+    press(&mut s, &[c('1')]);
+    assert!(matches!(s.view(), View::Confirm(v) if v.chosen == 0));
+    // The placeholder, chosen, is what runs.
+    press(&mut s, &[c('2')]);
+    let Effect::Run(jobs) = s.key(c('y')) else {
+        panic!("y runs it");
+    };
+    assert_eq!(
+        jobs[0].message,
+        "wip: work left by Claude on worktree-cart-drawer"
+    );
+}
+
+#[test]
+fn e_edits_the_highlighted_message_and_leaves_the_others_as_they_were() {
+    let mut s = save_confirm();
+    press(&mut s, &[c('2'), c('e'), c('!')]);
+    s.key(Key::Enter);
+    let View::Confirm(v) = s.view() else {
+        unreachable!()
+    };
+    assert_eq!(
+        v.messages[1].message,
+        "wip: work left by Claude on worktree-cart-drawer!"
+    );
+    assert_eq!(v.messages[0].message, "feat(cart): build the cart drawer");
+    assert!(!v.editing);
+}
+
+#[test]
+fn write_my_own_starts_empty_and_a_yes_waits_for_what_is_typed() {
+    let mut s = save_confirm();
+    press(&mut s, &[c('3')]);
+    // Nothing typed: a yes opens the editor, it does not run.
+    assert_eq!(s.key(c('y')), Effect::None);
+    assert!(matches!(s.view(), View::Confirm(v) if v.editing));
+    for ch in "fix: my words".chars() {
+        s.key(Key::Char(ch));
+    }
+    s.key(Key::Enter);
+    let Effect::Run(jobs) = s.key(c('y')) else {
+        panic!("y runs it once there is a message");
+    };
+    assert_eq!(jobs[0].message, "fix: my words");
+    // Enter on their own message opens the editor, as e does.
+    let mut s = save_confirm();
+    press(&mut s, &[c('3'), Key::Enter]);
+    assert!(matches!(s.view(), View::Confirm(v) if v.editing));
+}
+
+#[test]
+fn a_click_on_a_message_highlights_it_and_never_commits() {
+    let mut s = save_confirm();
+    assert_eq!(s.click_row(1), Effect::None);
+    assert!(matches!(s.view(), View::Confirm(v) if v.chosen == 1));
+    assert_eq!(
+        s.click_row(1),
+        Effect::None,
+        "a second click does not run it"
+    );
     assert!(matches!(s.view(), View::Confirm(_)));
+}
+
+#[test]
+fn the_band_of_a_commit_confirmation_says_edit_message() {
+    let s = save_confirm();
+    assert_eq!(
+        s.keys(),
+        [("y", "yes, run it"), ("e", "edit message"), ("n", "no")]
+    );
 }
 
 /// The sample's first row is the Claude worktree with a conversation on disk:
@@ -821,6 +961,107 @@ fn clear_all_runs_each_recommendation_and_leaves_what_needs_you() {
     assert_eq!(s.key(Key::Enter), Effect::Rescan);
 }
 
+/// Two worktrees of one repository, each with uncommitted files and no
+/// conversation: the recommended option of both is a save, so "clear all" has
+/// two commit messages to list. Clear all is open.
+fn clear_all_with_messages() -> State {
+    let mut api = repo("api", true);
+    api.worktrees = vec![
+        wt(
+            "cart",
+            "/home/me/code/api/.claude/worktrees/cart",
+            Some("cart"),
+            3,
+            0,
+            Some(DAY),
+            DAY,
+        ),
+        wt(
+            "pay",
+            "/home/me/code/api/.claude/worktrees/pay",
+            Some("pay"),
+            1,
+            2,
+            Some(2 * DAY),
+            2 * DAY,
+        ),
+    ];
+    let mut s = state(loaded(&[api], &[]));
+    s.key(c('a'));
+    s
+}
+
+#[test]
+fn clear_all_lists_the_message_each_save_commits_with_and_e_edits_the_selected_one() {
+    let mut s = clear_all_with_messages();
+    let View::ClearAll(v) = s.view() else {
+        panic!("clear all is open");
+    };
+    // Each item commits with its own drafted message, all listed here.
+    assert_eq!(v.entries.len(), 2);
+    assert!(
+        v.entries
+            .iter()
+            .all(|e| e.blocker.is_none() && e.message == "feat(cart): update 2 files"),
+        "{:?}",
+        v.entries
+    );
+    assert_eq!(v.selected, Some(0));
+    assert_eq!(
+        s.keys(),
+        [("y", "yes, clear all"), ("e", "edit message"), ("n", "no")]
+    );
+
+    // Down picks the second; e edits only its message.
+    press(&mut s, &[Key::Down, c('e'), c('!')]);
+    assert_eq!(s.keys(), [("enter", "done")]);
+    s.key(Key::Enter);
+    let View::ClearAll(v) = s.view() else {
+        unreachable!()
+    };
+    assert_eq!(v.selected, Some(1));
+    assert_eq!(v.entries[0].message, "feat(cart): update 2 files");
+    assert_eq!(v.entries[1].message, "feat(cart): update 2 files!");
+
+    let Effect::Run(jobs) = s.key(c('y')) else {
+        panic!("y runs it");
+    };
+    assert_eq!(
+        jobs.iter().map(|j| j.message.as_str()).collect::<Vec<_>>(),
+        ["feat(cart): update 2 files", "feat(cart): update 2 files!"]
+    );
+}
+
+#[test]
+fn clear_all_does_not_run_a_commit_with_no_message_it_asks_for_one() {
+    let mut s = clear_all_with_messages();
+    press(&mut s, &[c('e')]);
+    for _ in 0..40 {
+        s.key(Key::Backspace);
+    }
+    s.key(Key::Enter);
+    assert_eq!(s.key(c('y')), Effect::None);
+    assert!(
+        s.notice
+            .as_deref()
+            .unwrap()
+            .contains("needs a commit message")
+    );
+    assert!(matches!(s.view(), View::ClearAll(v) if v.editing));
+}
+
+#[test]
+fn where_clear_all_commits_nothing_e_says_so() {
+    // The sample's items push, remove or are left for the person: no message.
+    let mut s = state(sample_loaded());
+    s.key(c('a'));
+    assert!(matches!(s.view(), View::ClearAll(v) if v.selected.is_none()));
+    assert_eq!(s.key(c('e')), Effect::None);
+    assert!(s.notice.as_deref().unwrap().contains("no message"));
+    // And its keys are the ones they always were.
+    assert_eq!(s.keys(), [("y", "yes, clear all"), ("n", "no")]);
+}
+
 #[test]
 fn clear_all_with_nothing_to_run_cannot_be_confirmed() {
     // Only a hand back to offer.
@@ -920,8 +1161,12 @@ fn every_view() -> Vec<(&'static str, State)> {
     press(&mut s, &[c('c'), c('3'), Key::Enter]);
     views.push(("confirm", s));
     let mut s = state(sample_loaded());
-    press(&mut s, &[c('c'), c('2'), Key::Enter, c('m')]);
+    press(&mut s, &[c('c'), c('2'), Key::Enter, c('e')]);
     views.push(("confirm, editing", s));
+    let mut s = state(sample_loaded());
+    press(&mut s, &[c('c'), c('2'), Key::Enter, c('3'), c('e')]);
+    views.push(("confirm, writing my own", s));
+    views.push(("clear all, with messages", clear_all_with_messages()));
     let mut s = hand_back_confirm(Launcher::ITerm);
     views.push(("confirm, hand back", s.clone()));
     press(&mut s, &[c('e')]);
@@ -1203,7 +1448,7 @@ fn snapshot_the_confirmation() {
     insta::assert_snapshot!("confirm_save_and_remove_80", plain(&s, 80));
 
     // Editing the message.
-    press(&mut s, &[c('m')]);
+    press(&mut s, &[c('e')]);
     insta::assert_snapshot!("confirm_editing_96", plain(&s, 96));
 
     // A removal alone.
@@ -1309,6 +1554,27 @@ fn snapshot_clear_all() {
     s.key(c('a'));
     insta::assert_snapshot!("clear_all_80", plain(&s, 80));
     insta::assert_snapshot!("clear_all_96", plain(&s, 96));
+}
+
+#[test]
+fn snapshot_a_save_offers_its_message_as_a_choice() {
+    let mut s = save_confirm();
+    insta::assert_snapshot!("confirm_save_messages_96", plain(&s, 96));
+    insta::assert_snapshot!("confirm_save_messages_80", plain(&s, 80));
+    // The placeholder highlighted, then their own being written.
+    press(&mut s, &[c('2')]);
+    insta::assert_snapshot!("confirm_save_placeholder_96", plain(&s, 96));
+    press(&mut s, &[c('3'), c('e'), c('f'), c('i'), c('x')]);
+    insta::assert_snapshot!("confirm_save_own_editing_96", plain(&s, 96));
+}
+
+#[test]
+fn snapshot_clear_all_lists_each_items_message() {
+    let mut s = clear_all_with_messages();
+    insta::assert_snapshot!("clear_all_messages_96", plain(&s, 96));
+    insta::assert_snapshot!("clear_all_messages_80", plain(&s, 80));
+    press(&mut s, &[Key::Down, c('e')]);
+    insta::assert_snapshot!("clear_all_messages_editing_96", plain(&s, 96));
 }
 
 #[test]

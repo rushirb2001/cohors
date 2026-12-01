@@ -3,7 +3,7 @@ source: crates/cohors-tui/src/ui/tests.rs
 expression: "render_to_string(&app, 110, 24)"
 ---
  cohors  ~/projects (+1 more)   5 repositories. 3 have work at risk, 1 needs a look, 1 is cl…  scanned 2m ago 
- 1 not backed up  1 stashes  15 uncommitted  0 stale  0 tasks  0 commits 7d                                   
+ 1 not backed up  1 stashes  15 uncommitted  0 stale  0 commits 7d                                            
 ╭─  1  ▶ Do next ────────────────────────────────────────────────────────────────────────────────────────────╮
 │▸ RISK      Check 1 repository that could not be read    Nothing else is known about legacy-billing.        │
 │  WARN   P  Push 2 commits from 1 repository             They exist only on this machine: payments.         │
@@ -15,14 +15,14 @@ expression: "render_to_string(&app, 110, 24)"
 │  WA║ web-app: worktree cart-drawer: remove the folder ~/code/web-app/.claude/worktrees/cart-drawer    ║ush │
 │  WA║ (git worktree remove; its branch stays)                                                          ║ull │
 ╰────║ web-app: worktree empty-cart: left alone, it has 3 uncommitted files that removing it would      ║────╯
-╭─  3║ delete                                                                                           ║────╮
+╭─  4║ delete                                                                                           ║────╮
 │ No ║ web-app: worktree hotfix: left alone, 2 commits are on no remote, held only here                 ║    │
-│ onc╟──────────────────────────────────────────────────────────────────────────────────────────────────╢    │
+│    ╟──────────────────────────────────────────────────────────────────────────────────────────────────╢    │
 ╰────║                                    y confirm · N / Esc cancel                                    ║────╯
 ╭─  5╚══════════════════════════════════════════════════════════════════════════════════════════════════╝────╮
-│        repository              branch        upstream      stg  mod  new  stash  tasks   age  last commit  │
-│  RISK  legacy-billing          unreadable                                                     could not r… │
-│  WARN  payments                main          ↑2              ·    3    1      1      ·    2h  fix: retry … │
+│        repository              branch         upstream      stg  mod  new  stash   age  last commit        │
+│  RISK  legacy-billing          unreadable                                               could not read .g… │
+│  WARN  payments                main           ↑2              ·    3    1      1    2h  fix: retry on 5xx  │
 │   ↓ 3 more                                                                                                 │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  1-5  card  tab  next  ↑↓  move  s  standup  t  tasks  :  command  r  rescan  ?  help  q  quit
+  1-5  card    tab  next    ↑↓  move    s  standup    :  command    r  rescan    ?  help    q  quit

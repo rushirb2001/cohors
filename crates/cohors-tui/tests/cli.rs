@@ -277,6 +277,113 @@ fn commit_creates_a_commit_across_selected_repos() {
     );
 }
 
+/// With no terminal there is nobody to offer the drafted message to, so a
+/// commit without `-m` is still refused (a script passes its own message), and
+/// nothing is committed.
+#[test]
+fn commit_without_a_message_and_without_a_terminal_is_still_refused() {
+    let cache = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let repo = root.path().join("myrepo");
+    init_repo_with_commit(&repo);
+    std::fs::write(repo.join("new.txt"), "wip").unwrap();
+
+    let assert = cohors(cache.path())
+        .args(["commit", "--select", "all", "--config"])
+        .arg(empty_config(cache.path()))
+        .arg("--root")
+        .arg(root.path())
+        .assert()
+        .failure();
+    let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("commit needs a message"),
+        "stderr: {stderr}"
+    );
+    let status = StdCommand::new("git")
+        .current_dir(&repo)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&status.stdout).contains("new.txt"),
+        "nothing was committed"
+    );
+}
+
+/// `cohors options --json` carries the drafted message on the options that
+/// commit, read from the real checkout: the same field an agent gets from the
+/// MCP `options` tool.
+#[test]
+fn options_json_carries_a_drafted_message_on_the_save() {
+    let cache = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let repo = root.path().join("myrepo");
+    init_repo_with_commit(&repo);
+    // No remote, so the option that commits is the commit itself.
+    std::fs::create_dir_all(repo.join("src/cart")).unwrap();
+    std::fs::write(repo.join("src/cart/empty.rs"), "wip").unwrap();
+
+    let assert = cohors(cache.path())
+        .args(["options", "myrepo", "--json", "--config"])
+        .arg(empty_config(cache.path()))
+        .arg("--root")
+        .arg(root.path())
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    let commit = json["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "commit")
+        .unwrap_or_else(|| panic!("a commit option in {json}"));
+    assert_eq!(commit["message"], "chore(cart): update empty.rs");
+    // An option that does not commit has no message.
+    assert!(
+        json["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["kind"] != "commit")
+            .all(|o| o.get("message").is_none())
+    );
+}
+
+/// `cohors connect` is a list to tick, so it needs a terminal, and `--remove`
+/// is its way back: the help names both, and with no terminal neither one
+/// touches any agent's settings.
+#[test]
+fn connect_has_a_remove_flag_and_changes_nothing_without_a_terminal() {
+    let cache = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    // An agent that has cohors in it: a run with no terminal must leave it be.
+    std::fs::create_dir_all(home.path().join(".cursor")).unwrap();
+    let file = home.path().join(".cursor/mcp.json");
+    let before = r#"{"mcpServers":{"cohors":{"command":"/c","args":["mcp"]}}}"#;
+    std::fs::write(&file, before).unwrap();
+
+    let help = cohors(cache.path())
+        .args(["connect", "--help"])
+        .assert()
+        .success();
+    let help = String::from_utf8(help.get_output().stdout.clone()).unwrap();
+    assert!(help.contains("--remove"), "{help}");
+    assert!(help.contains("not installed"), "{help}");
+
+    for args in [&["connect"][..], &["connect", "--remove"][..]] {
+        let out = cohors(cache.path())
+            .env("HOME", home.path())
+            .args(args)
+            .assert()
+            .failure();
+        let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+        assert!(stderr.contains("needs a terminal"), "{stderr}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert!(!home.path().join(".cursor/mcp.json.bak").exists());
+}
+
 #[test]
 fn init_writes_config_then_respects_force() {
     let cache = TempDir::new().unwrap();

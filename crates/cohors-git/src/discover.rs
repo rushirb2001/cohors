@@ -21,6 +21,24 @@
 //!    repo's own submodules and linked worktrees, which belong to the repo
 //!    that owns them rather than being counted twice.
 //!
+//! Two more rules keep a wide root (a whole home folder) from listing what the
+//! developer never wrote (v4):
+//!
+//! 4. **Dotfile and tool folders are never repositories.** A shell framework
+//!    (`~/.oh-my-zsh`), a version manager (`~/.nvm`), a plugin manager's clones
+//!    (`~/.tmux/plugins/tpm`, `~/.vim/plugged/x`), caches and toolchains
+//!    (`~/.cache`, `~/.cargo`, `~/.rustup`), dependency folders
+//!    (`node_modules`) and the OS's own (`Library`) are git clones, but not
+//!    work. Any folder below a root whose name starts with `.` or is in
+//!    [`TOOL_DIRS`] is neither listed nor entered. A root itself is always the
+//!    person's call, even when it is a dotfile folder.
+//! 5. **A linked worktree is never a repository of its own.** It is a
+//!    checkout of its repository, so what is listed is that repository, which
+//!    already carries every worktree wherever it lives (`~/.codex/worktrees`,
+//!    `~/.cursor/worktrees`, a sibling folder). So a worktree found under a
+//!    root is replaced by its repository, and two checkouts that are both
+//!    called `infra` can no longer be mistaken for two repositories.
+//!
 //! Separately, `known` carries repos found earlier (by a `--deep` search):
 //! each one still on disk, under a root and not ignored joins the result, so a
 //! dashboard keeps them without walking deep on every refresh.
@@ -107,6 +125,22 @@ pub const GENERATED_DIRS: &[&str] = &[
     ".cargo",
 ];
 
+/// Folder names that are never repositories wherever they are found below a
+/// root, besides every name that starts with `.` (see the module notes). They
+/// are installed software or downloaded dependencies, not a developer's work.
+pub const TOOL_DIRS: &[&str] = &[
+    "Library",
+    "Applications",
+    "node_modules",
+    "bower_components",
+];
+
+/// Whether a folder called `name` is a dotfile or tool folder: never listed as
+/// a repository, never entered.
+pub fn is_tool_dir(name: &str) -> bool {
+    name.starts_with('.') || TOOL_DIRS.contains(&name)
+}
+
 /// Discover all repos under the configured roots, deduped by canonical path and
 /// returned in a stable (sorted) order. Includes the admissible `known` repos.
 pub fn discover(opts: &DiscoveryOptions) -> Result<Vec<RepoRef>, GitError> {
@@ -151,6 +185,9 @@ fn walk(
 
     // Collected from many walker threads, so guard it behind a mutex.
     let found = Arc::new(Mutex::new(Vec::<Utf8PathBuf>::new()));
+    // The repositories that linked worktrees found on the way belong to: a
+    // worktree is never listed itself, its repository is (rule 5).
+    let owners = Arc::new(Mutex::new(Vec::<Utf8PathBuf>::new()));
     // The walk paths (as the walker spells them) of every repo seen so far, so
     // an entry can tell whether it sits inside a repo. The walker reads a
     // directory's children only after the visitor returned for the directory
@@ -180,6 +217,7 @@ fn walk(
     let stop_at_repo = opts.stop_at_repo && !opts.deep;
     builder.build_parallel().run(|| {
         let found = Arc::clone(&found);
+        let owners = Arc::clone(&owners);
         let globs = Arc::clone(&globs);
         let repo_dirs = Arc::clone(&repo_dirs);
         Box::new(move |result| {
@@ -200,6 +238,12 @@ fn walk(
 
             // Never descend into a `.git` directory itself.
             if name == Some(".git") {
+                return WalkState::Skip;
+            }
+
+            // Dotfile and tool folders are never repositories and never entered
+            // (rule 4). Depth 0 is the root itself: the person's own call.
+            if depth > 0 && name.is_some_and(is_tool_dir) {
                 return WalkState::Skip;
             }
 
@@ -248,10 +292,24 @@ fn walk(
                 return WalkState::Skip;
             }
 
-            // A `.git` *file* inside another repo is that repo's submodule or
-            // linked worktree: part of the repo that owns it, not a second
-            // repo. (A worktree kept beside its repo is still listed, as it
-            // always was: it is a checkout of its own, outside the owner.)
+            // A linked worktree is a checkout of a repository, never a
+            // repository of its own (rule 5): wherever it sits, under the root
+            // or beside its repository, what is listed is the repository it
+            // belongs to. One whose repository is gone has nothing to list.
+            if dot_git.is_file() {
+                if let Some(owner) = linked_owner(&dir) {
+                    if let Ok(mut guard) = owners.lock() {
+                        guard.push(owner);
+                    }
+                    return WalkState::Skip;
+                }
+                if gitdir_is_a_worktree_entry(&dir) {
+                    return WalkState::Skip;
+                }
+            }
+
+            // A `.git` *file* inside another repo is that repo's submodule:
+            // part of the repo that owns it, not a second repo.
             if depth > 0 && dot_git.is_file() && owned_by_enclosing_repo(&dir) {
                 return WalkState::Skip;
             }
@@ -276,12 +334,30 @@ fn walk(
     });
 
     // Dedupe (a repo can be reached via multiple roots) and sort for stable output.
-    Arc::try_unwrap(found)
+    let mut all: BTreeSet<Utf8PathBuf> = Arc::try_unwrap(found)
         .expect("all walker threads finished")
         .into_inner()
         .expect("mutex not poisoned")
         .into_iter()
-        .collect()
+        .collect();
+    // The repositories the worktrees found belong to, unless they are ones the
+    // person asked to leave out or are tool folders themselves.
+    let owners = Arc::try_unwrap(owners)
+        .expect("all walker threads finished")
+        .into_inner()
+        .expect("mutex not poisoned");
+    for owner in owners {
+        let listable = owner.file_name().is_some_and(|n| !is_tool_dir(n))
+            && !owner
+                .components()
+                .any(|c| cohors_core::is_sensitive_dir(c.as_str()))
+            && !globs.is_match(owner.as_std_path())
+            && (owner.join(".git").exists() || is_bare_repo(&owner));
+        if listable {
+            all.insert(owner);
+        }
+    }
+    all
 }
 
 fn to_refs(paths: BTreeSet<Utf8PathBuf>) -> Vec<RepoRef> {
@@ -304,6 +380,41 @@ fn inside_repo(path: &Path, depth: usize, repo_dirs: &RwLock<HashSet<PathBuf>>) 
         .skip(1)
         .take(depth)
         .any(|ancestor| seen.contains(ancestor))
+}
+
+/// The repository a linked worktree belongs to, when `dir` (whose `.git` is a
+/// file) is one: its main checkout, canonical. `None` for a submodule, for
+/// anything git cannot open, and when libgit2 is not built in.
+fn linked_owner(dir: &Utf8Path) -> Option<Utf8PathBuf> {
+    match crate::snapshot::owning_repo(dir) {
+        Some((main, Some(_worktree))) => Some(main),
+        _ => None,
+    }
+}
+
+/// Whether `dir`'s `.git` file points into some repository's `worktrees`
+/// folder, so `dir` is a linked worktree, even one whose repository is gone
+/// (and so cannot say who owns it). A linked worktree is a checkout, never a
+/// repository of its own, so nothing that counts repositories counts it.
+pub fn is_linked_worktree(dir: &Utf8Path) -> bool {
+    gitdir_is_a_worktree_entry(dir)
+}
+
+fn gitdir_is_a_worktree_entry(dir: &Utf8Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join(".git")) else {
+        return false;
+    };
+    let Some(target) = text.lines().find_map(|line| line.strip_prefix("gitdir:")) else {
+        return false;
+    };
+    let parts: Vec<&str> = target
+        .trim()
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty())
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0].ends_with(".git") && pair[1] == "worktrees")
 }
 
 /// Is `dir` (whose `.git` is a file) a submodule or linked worktree of a repo
@@ -382,13 +493,18 @@ fn admit_known(
                 let name = part.as_str();
                 at.push(name);
                 if name == ".git"
+                    || is_tool_dir(name)
                     || cohors_core::is_sensitive_dir(name)
                     || globs.is_match(at.as_std_path())
                 {
                     return None;
                 }
             }
-            if path.join(".git").is_file() && owned_by_enclosing_repo(&path) {
+            if path.join(".git").is_file()
+                && (owned_by_enclosing_repo(&path)
+                    || linked_owner(&path).is_some()
+                    || gitdir_is_a_worktree_entry(&path))
+            {
                 return None;
             }
             // A bare repo inside a worktree is never admitted (see the walk).

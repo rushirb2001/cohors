@@ -31,6 +31,66 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.15] — 2026-12-01
+
+### Added
+
+- Commit-message choices. Every time cohors commits work for you (Save, Save and
+  remove the worktree, `cohors commit`, and each item of Clear all) it offers the
+  message as a choice instead of picking one: `1` a message drafted from the
+  work, which is the default, `2` the safe placeholder `wip: work left by Codex
+  on codex-retry-fix`, and `3` "Write my own…". Up and down (or `1` to `3`)
+  choose, `e` edits the highlighted one in place. Clear all lists the message
+  drafted for each item in its one confirmation, and `e` edits any of them. In
+  the terminal report `cohors commit` asks the same question (`enter` takes the
+  first, `2` or `3` pick another, `e` edits, `n` cancels); `cohors commit -m
+  '<message>'` still commits with exactly what you typed.
+- The drafted message is worked out offline, the same way every time, with no AI:
+  it follows the type and scope of the agent's own unpushed commits when they are
+  conventional, otherwise it reads the conversation's title and the kinds of
+  files changed (tests, docs, build files) and uses the folder they share as the
+  scope, for example `chore(network): update 2 files`. It always stays under 72
+  characters. A conversation title, a branch name and a file name are only ever
+  used as plain text on one line, with control and invisible characters taken
+  out, and a title that looks like it holds a pasted API key is never used. The
+  MCP `options` tool carries the drafted message on each option that commits
+  (`message`); the `commit` tool still takes an explicit message.
+- `cohors connect` connects your AI agents to cohors on request: it lists Claude
+  Code, Codex, Gemini CLI, VS Code, Cursor and Windsurf with nothing ticked, an
+  agent that is not installed says `not installed` and cannot be ticked, and only
+  what you tick is touched. `cohors connect --remove` is the way back: it lists
+  the agents that have cohors and takes it out of the ones you tick (the agent's
+  own `mcp remove` command, or the entry deleted from its settings file with the
+  old file kept as `.bak`). Run by name it says why when it cannot start (no home
+  folder, cohors cannot tell where its own program is) and exits non-zero rather
+  than finishing silently, even with `COHORS_NO_TIPS` set.
+
+### Changed
+
+- A first run with no config is quieter and looks at the right places. Bare
+  `cohors` scans the same folders `cohors init` would propose (one function
+  picks them for both) instead of your whole home folder, so the first dashboard
+  and the one after `cohors init` show the same fleet.
+- The offer to connect your AI agents comes after the leftovers screen on a first
+  run, not before it, shows nothing pre-ticked, and its hint names `cohors
+  connect --remove` for undoing it. An error from it names the program (`claude`),
+  never the internal folder an installer keeps its shim in.
+- The dashboard gets less dense until you use the launchpad: the tasks card, the
+  "Open tasks" figure, the `t` key hint, the repository table's `tasks` column
+  and the repository detail's tasks card stay out of the way until at least one
+  repository has a `.cohors/repo.json`, and the cards that remain share the room.
+
+### Fixed
+
+- Tool folders no longer show up as your repositories. Dotfile and tool folders
+  below a watched folder (`.oh-my-zsh`, `.nvm`, `.tmux/plugins`, `.vim/plugged`,
+  `.cache`, `.local`, `.cargo`, `.rustup`, `node_modules`, `Library`) are git
+  clones, not your work, and are neither listed nor entered.
+- A linked worktree is never listed as a repository of its own. It is attached to
+  the repository it belongs to, even when it lives outside the watched folders
+  (`~/.codex/worktrees`, `~/.cursor/worktrees`), so two checkouts both called
+  `infra` are no longer mistaken for two repositories.
+
 ## [0.9.14] — 2026-12-01
 
 ### Added

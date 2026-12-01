@@ -21,7 +21,10 @@ mod snapshot;
 mod standup;
 
 pub use detail::{checkout_changes, file_patch, repo_changes, repo_detail, working_tree_patch};
-pub use discover::{DiscoveryOptions, GENERATED_DIRS, admit_known_repos, discover, root_dirs};
+pub use discover::{
+    DiscoveryOptions, GENERATED_DIRS, TOOL_DIRS, admit_known_repos, discover, is_linked_worktree,
+    is_tool_dir, root_dirs,
+};
 pub use error::GitError;
 pub use provider::{LocalGitProvider, snapshot_all};
 pub use search::{ContentHit, search_content};

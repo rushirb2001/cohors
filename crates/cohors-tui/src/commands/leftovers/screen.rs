@@ -15,6 +15,12 @@
 //!   └── a ─▶ ClearAll ─ y ─▶ Running ─▶ Done
 //! ```
 //!
+//! An option that commits (save, save and remove, commit) offers its message as
+//! a choice: the one cohors drafted from the work first, a safe placeholder,
+//! and a blank for the person's own. Up and down pick one, `e` edits the
+//! highlighted one in place, `y` commits with it. "Clear all" lists the drafted
+//! message of every item that will commit, and `e` edits any of them.
+//!
 //! A hand-back is the one option that is not a run: its confirmation says
 //! where it opens, what it runs and what the agent is asked, and `enter` has
 //! the loop open a tab in the terminal the person is in (`Effect::HandBack`)
@@ -26,6 +32,7 @@
 
 use std::cell::Cell;
 
+use cohors_core::commit_message::{MessageChoice, MessageKind};
 use cohors_core::detail::{CheckoutChanges, FileChange};
 use cohors_core::leftovers::{Group, Leftover, Leftovers};
 use cohors_core::options::{OptionKind, WorkOption};
@@ -171,13 +178,37 @@ pub struct OptionsView {
 pub struct ConfirmView {
     pub item: usize,
     pub option: WorkOption,
-    /// The commit message a save uses; the person can edit it.
-    pub message: String,
+    /// For an option that commits: the messages it offers (the drafted one,
+    /// the placeholder, a blank for the person's own). Empty for every other
+    /// option. Editing changes the text of the highlighted one in place.
+    pub messages: Vec<MessageChoice>,
+    /// Which message is highlighted: the one a yes commits with.
+    pub chosen: usize,
     /// What a hand-back asks the agent; the person can edit it. Empty for
     /// every other option.
     pub request: String,
     pub editing: bool,
     top: Cell<usize>,
+}
+
+impl ConfirmView {
+    /// The message a yes commits with (empty for an option that does not
+    /// commit, or when the person has not typed their own yet).
+    pub fn message(&self) -> &str {
+        self.messages
+            .get(self.chosen)
+            .map_or("", |m| m.message.as_str())
+    }
+
+    /// The text the keys edit: the highlighted message, or for a hand-back the
+    /// request the agent is asked.
+    fn text_mut(&mut self) -> Option<&mut String> {
+        if self.option.kind == OptionKind::HandBack {
+            Some(&mut self.request)
+        } else {
+            self.messages.get_mut(self.chosen).map(|m| &mut m.message)
+        }
+    }
 }
 
 /// One row of the clear-all confirmation: an item with its recommended
@@ -195,7 +226,24 @@ pub struct ClearEntry {
 #[derive(Debug, Clone)]
 pub struct ClearAllView {
     pub entries: Vec<ClearEntry>,
+    /// The entry whose message the keys act on: the first one that will
+    /// commit. `None` when nothing in the list commits.
+    pub selected: Option<usize>,
+    /// The selected entry's message is being typed.
+    pub editing: bool,
     top: Cell<usize>,
+}
+
+impl ClearAllView {
+    /// The entries whose message can be edited: they will run and they commit.
+    fn editable(&self) -> Vec<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.blocker.is_none() && exec::needs_message(&e.option))
+            .map(|(i, _)| i)
+            .collect()
+    }
 }
 
 /// Steps in flight: one slot per item, filled as each finishes.
@@ -453,11 +501,20 @@ impl State {
             .enumerate()
             .filter_map(|(item, l)| {
                 let option = l.recommended()?.clone();
+                // Each item commits with its own drafted message (the first
+                // choice), listed in this one confirmation; empty for an item
+                // that commits nothing.
+                let message = l
+                    .report
+                    .message_choices(&option)
+                    .into_iter()
+                    .next()
+                    .map_or_else(String::new, |m| m.message);
                 Some(ClearEntry {
                     item,
                     address: l.report.target.clone(),
                     blocker: exec::bulk_blocker(&option),
-                    message: exec::default_message(l),
+                    message,
                     option,
                 })
             })
@@ -466,10 +523,14 @@ impl State {
             self.notice = Some("nothing left behind by agents to clear".to_string());
             return;
         }
-        self.stack.push(View::ClearAll(ClearAllView {
+        let mut view = ClearAllView {
             entries,
+            selected: None,
+            editing: false,
             top: Cell::new(0),
-        }));
+        };
+        view.selected = view.editable().first().copied();
+        self.stack.push(View::ClearAll(view));
     }
 
     fn key_changes(&mut self, key: Key) -> Effect {
@@ -558,12 +619,14 @@ impl State {
                     _ => 0,
                 };
                 if let (Some(option), Some(l)) = (options.get(cursor), self.item(item)) {
-                    let message = exec::default_message(l);
+                    // The drafted message first: it is the default.
+                    let messages = l.report.message_choices(option);
                     self.stack.push(View::Confirm(ConfirmView {
                         item,
                         request: option.request.clone().unwrap_or_default(),
                         option: option.clone(),
-                        message,
+                        messages,
+                        chosen: 0,
                         editing: false,
                         top: Cell::new(0),
                     }));
@@ -579,32 +642,35 @@ impl State {
     }
 
     fn key_confirm(&mut self, key: Key) -> Effect {
-        let (item, option, message, request, editing) = match self.view() {
+        let (item, option, request, editing, message) = match self.view() {
             View::Confirm(v) => (
                 v.item,
                 v.option.clone(),
-                v.message.clone(),
                 v.request.clone(),
                 v.editing,
+                v.message().to_string(),
             ),
             _ => return Effect::None,
         };
         let hand_back = option.kind == OptionKind::HandBack;
+        // An option that commits offers its message as a choice.
+        let commits = exec::needs_message(&option);
         if editing {
             if let View::Confirm(v) = self.view_mut() {
-                // The commit message, or for a hand-back the request: one
-                // line either way (a control character is not typed in).
-                let text = if hand_back {
-                    &mut v.request
-                } else {
-                    &mut v.message
-                };
+                // The highlighted message, or for a hand-back the request:
+                // one line either way (a control character is not typed in).
                 match key {
                     Key::Enter | Key::Esc => v.editing = false,
                     Key::Backspace => {
-                        text.pop();
+                        if let Some(text) = v.text_mut() {
+                            text.pop();
+                        }
                     }
-                    Key::Char(c) if !c.is_control() => text.push(c),
+                    Key::Char(c) if !c.is_control() => {
+                        if let Some(text) = v.text_mut() {
+                            text.push(c);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -612,14 +678,34 @@ impl State {
         }
         let runs = exec::runs_here(&option);
         match key {
-            // A confirmation longer than the screen scrolls.
+            // Up and down pick among the messages (a digit jumps to one)...
+            Key::Up | Key::Down | Key::Char('j' | 'k') if commits => {
+                if let View::Confirm(v) = self.view_mut() {
+                    let last = v.messages.len().saturating_sub(1);
+                    v.chosen = match key {
+                        Key::Up | Key::Char('k') => v.chosen.saturating_sub(1),
+                        _ => (v.chosen + 1).min(last),
+                    };
+                }
+                Effect::None
+            }
+            Key::Char(c @ '1'..='9') if commits => {
+                if let View::Confirm(v) = self.view_mut() {
+                    let n = c as usize - '1' as usize;
+                    if n < v.messages.len() {
+                        v.chosen = n;
+                    }
+                }
+                Effect::None
+            }
+            // ...and a confirmation longer than the screen scrolls.
             Key::Up
             | Key::Down
             | Key::PageUp
             | Key::PageDown
             | Key::Home
             | Key::End
-            | Key::Char('j' | 'k') => {
+            | Key::Char('j' | 'k' | ' ') => {
                 if let View::Confirm(v) = self.view_mut() {
                     Self::scroll(&v.top, key);
                 }
@@ -629,15 +715,20 @@ impl State {
                 self.pop();
                 Effect::None
             }
-            Key::Char('m') if exec::needs_message(&option) => {
+            // `e` edits the highlighted message (a hand-back's request, for a
+            // hand-back). Enter on "Write my own" starts typing too.
+            Key::Char('e') if commits || hand_back => {
                 if let View::Confirm(v) = self.view_mut() {
                     v.editing = true;
                 }
                 Effect::None
             }
-            // A hand-back: `e` edits what the agent is asked, enter opens it.
-            Key::Char('e') if hand_back => {
-                if let View::Confirm(v) = self.view_mut() {
+            Key::Enter if commits => {
+                if let View::Confirm(v) = self.view_mut()
+                    && v.messages
+                        .get(v.chosen)
+                        .is_some_and(|m| m.kind == MessageKind::Own)
+                {
                     v.editing = true;
                 }
                 Effect::None
@@ -661,9 +752,14 @@ impl State {
                 }
             }
             Key::Char('y') if runs => {
-                if exec::needs_message(&option) && message.trim().is_empty() {
+                if commits && message.trim().is_empty() {
+                    // Nothing typed yet (their own message, or one edited
+                    // away): open the editor rather than run without one.
+                    if let View::Confirm(v) = self.view_mut() {
+                        v.editing = true;
+                    }
                     self.notice =
-                        Some("a commit needs a message: press m to write one".to_string());
+                        Some("a commit needs a message: type one, then press enter".to_string());
                     return Effect::None;
                 }
                 let Some(l) = self.item(item) else {
@@ -693,17 +789,85 @@ impl State {
     }
 
     fn key_clear_all(&mut self, key: Key) -> Effect {
-        let entries: Vec<ClearEntry> = match self.view() {
-            View::ClearAll(v) => v.entries.clone(),
+        let (entries, selected, editing) = match self.view() {
+            View::ClearAll(v) => (v.entries.clone(), v.selected, v.editing),
             _ => return Effect::None,
         };
+        if editing {
+            if let View::ClearAll(v) = self.view_mut() {
+                match key {
+                    Key::Enter | Key::Esc => v.editing = false,
+                    Key::Backspace => {
+                        if let Some(entry) = selected.and_then(|i| v.entries.get_mut(i)) {
+                            entry.message.pop();
+                        }
+                    }
+                    Key::Char(c) if !c.is_control() => {
+                        if let Some(entry) = selected.and_then(|i| v.entries.get_mut(i)) {
+                            entry.message.push(c);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Effect::None;
+        }
         let any = entries.iter().any(|e| e.blocker.is_none());
         match key {
             Key::Char('n') | Key::Esc | Key::Backspace | Key::Char('q') => {
                 self.pop();
                 Effect::None
             }
+            // `e` edits the message of the selected item, up and down pick
+            // which (only items that commit have one).
+            Key::Char('e') => {
+                match selected {
+                    Some(_) => {
+                        if let View::ClearAll(v) = self.view_mut() {
+                            v.editing = true;
+                        }
+                    }
+                    None => {
+                        self.notice = Some(
+                            "nothing here commits, so there is no message to edit".to_string(),
+                        );
+                    }
+                }
+                Effect::None
+            }
+            Key::Up | Key::Down | Key::Char('j' | 'k') if selected.is_some() => {
+                if let View::ClearAll(v) = self.view_mut() {
+                    let editable = v.editable();
+                    let at = v
+                        .selected
+                        .and_then(|sel| editable.iter().position(|&i| i == sel))
+                        .unwrap_or(0);
+                    let to = match key {
+                        Key::Up | Key::Char('k') => at.saturating_sub(1),
+                        _ => (at + 1).min(editable.len().saturating_sub(1)),
+                    };
+                    v.selected = editable.get(to).copied().or(v.selected);
+                }
+                Effect::None
+            }
             Key::Char('y') if any => {
+                // A commit with no message does not run: select the item and
+                // say which, rather than run the rest and leave it out.
+                if let Some(blank) = entries.iter().position(|e| {
+                    e.blocker.is_none()
+                        && exec::needs_message(&e.option)
+                        && e.message.trim().is_empty()
+                }) {
+                    if let View::ClearAll(v) = self.view_mut() {
+                        v.selected = Some(blank);
+                        v.editing = true;
+                    }
+                    self.notice = Some(format!(
+                        "{} needs a commit message: type one, then press enter",
+                        entries[blank].address
+                    ));
+                    return Effect::None;
+                }
                 // One slot per entry. The ones not run in bulk are answered
                 // now (skipped, with why); the rest go to the pool.
                 let mut slots = Vec::new();
@@ -742,13 +906,13 @@ impl State {
                 }));
                 Effect::Run(jobs)
             }
-            Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End => {
-                if let View::ClearAll(v) = self.view_mut() {
-                    Self::scroll(&v.top, key);
-                }
-                Effect::None
-            }
-            Key::Char('j' | 'k' | ' ') => {
+            Key::Up
+            | Key::Down
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Home
+            | Key::End
+            | Key::Char('j' | 'k' | ' ') => {
                 if let View::ClearAll(v) = self.view_mut() {
                     Self::scroll(&v.top, key);
                 }
@@ -849,6 +1013,19 @@ impl State {
                 v.cursor = row;
                 same
             }
+            // A click on one of the messages highlights it; it never commits.
+            View::Confirm(v) if !v.messages.is_empty() && !v.editing => {
+                if row < v.messages.len() {
+                    v.chosen = row;
+                }
+                return Effect::None;
+            }
+            View::ClearAll(v) if !v.editing => {
+                if v.editable().contains(&row) {
+                    v.selected = Some(row);
+                }
+                return Effect::None;
+            }
             _ => return Effect::None,
         };
         if same {
@@ -897,6 +1074,7 @@ impl State {
             View::Diff(_) => vec![("esc", "back")],
             View::Options(_) => vec![("enter", "choose"), ("esc", "back")],
             View::Confirm(v) if v.editing => vec![("enter", "done")],
+            View::ClearAll(v) if v.editing => vec![("enter", "done")],
             View::Confirm(v) if v.option.kind == OptionKind::HandBack => {
                 // Enter opens where it can, and copies where it cannot: the
                 // button says which.
@@ -909,7 +1087,7 @@ impl State {
             View::Confirm(v) => {
                 if exec::runs_here(&v.option) {
                     if exec::needs_message(&v.option) {
-                        vec![("y", "yes, run it"), ("m", "message"), ("n", "no")]
+                        vec![("y", "yes, run it"), ("e", "edit message"), ("n", "no")]
                     } else {
                         vec![("y", "yes, run it"), ("n", "no")]
                     }
@@ -923,7 +1101,11 @@ impl State {
             }
             View::ClearAll(v) => {
                 if v.entries.iter().any(|e| e.blocker.is_none()) {
-                    vec![("y", "yes, clear all"), ("n", "no")]
+                    if v.selected.is_some() {
+                        vec![("y", "yes, clear all"), ("e", "edit message"), ("n", "no")]
+                    } else {
+                        vec![("y", "yes, clear all"), ("n", "no")]
+                    }
                 } else {
                     vec![("esc", "back")]
                 }
@@ -1678,6 +1860,81 @@ impl State {
         }
     }
 
+    /// The commit message as a choice: one row per message, the highlighted
+    /// one marked, each shown whole (wrapped, never cut: what is committed is
+    /// what is read). A tag says which is which when it fits on the row.
+    fn message_rows(&self, v: &ConfirmView, inner: usize) -> Vec<Row> {
+        let hint = if v.editing {
+            "typing: enter when done"
+        } else {
+            "up/down or 1-3 choose, e edits the highlighted one"
+        };
+        let mut rows = vec![Row::text(format!(
+            "  {}  {}",
+            strong("Commit message"),
+            faint(hint)
+        ))];
+        // "  > 1  " in front of the first line of each message.
+        const LEAD: usize = 7;
+        let room = inner.saturating_sub(LEAD + 1).max(8);
+        for (i, choice) in v.messages.iter().enumerate() {
+            let on = i == v.chosen;
+            let editing_this = on && v.editing;
+            let cursor = if editing_this { "\u{258f}" } else { "" };
+            let tag = match choice.kind {
+                MessageKind::Drafted => "drafted from the work",
+                MessageKind::Wip => "safe placeholder",
+                MessageKind::Own => "",
+            };
+            // Their own message, not typed yet, is a label, not a message.
+            let text = if choice.kind == MessageKind::Own && choice.message.is_empty() {
+                if editing_this {
+                    String::new()
+                } else {
+                    safe(&choice.label)
+                }
+            } else {
+                safe(&choice.message)
+            };
+            let shown = format!("{text}{cursor}");
+            let lines = wrap(&shown, room);
+            let lines = if lines.is_empty() {
+                vec![String::new()]
+            } else {
+                lines
+            };
+            let last = lines.len() - 1;
+            for (n, line) in lines.iter().enumerate() {
+                let lead = if n == 0 {
+                    format!("  {} {}  ", pink(mark(on)), faint(&(i + 1).to_string()))
+                } else {
+                    " ".repeat(LEAD)
+                };
+                let styled = if choice.kind == MessageKind::Own
+                    && choice.message.is_empty()
+                    && !editing_this
+                {
+                    faint(line)
+                } else if on {
+                    strong(line)
+                } else {
+                    line.clone()
+                };
+                let mut text = format!("{lead}{styled}");
+                // The cursor is part of the text; the tag follows the last
+                // line when it fits.
+                if n == last
+                    && !tag.is_empty()
+                    && line.chars().count() + 2 + tag.chars().count() <= room
+                {
+                    text.push_str(&format!("  {}", faint(tag)));
+                }
+                rows.push(Row::item(text, i, on));
+            }
+        }
+        rows
+    }
+
     fn page_confirm<'a>(&'a self, v: &'a ConfirmView, inner: usize) -> Page<'a> {
         let Some(l) = self.item(v.item) else {
             return self.empty_page("Confirm", inner);
@@ -1687,9 +1944,9 @@ impl State {
             return self.page_hand_back(v, l, inner);
         }
         // What matters most is in the first rows, so it is on screen before
-        // anything is scrolled: the option, the steps, what they can change,
-        // the message. The command, which is the same thing in a form to copy,
-        // comes last.
+        // anything is scrolled: the option, what it can change, the message,
+        // then the steps. The command, which is the same thing in a form to
+        // copy, comes last.
         let who = match maker_of_row(l).as_str() {
             "" => String::new(),
             maker => format!("{maker} \u{b7} "),
@@ -1710,14 +1967,30 @@ impl State {
                 safe(&l.report.state)
             ))),
         ];
+        // What it can change comes before anything long, so nothing is a
+        // surprise even where the page is scrolled: a save that also deletes
+        // a folder says so on the first screen.
+        let mut flags = Vec::new();
+        if option.writes {
+            flags.push("changes the repository");
+        }
+        if option.touches_remote {
+            flags.push("talks to the remote");
+        }
+        if option.removes_files {
+            flags.push("deletes a folder");
+        }
+        if !flags.is_empty() {
+            for line in wrap(
+                &format!("It {}.", flags.join(", ")),
+                inner.saturating_sub(4),
+            ) {
+                rows.push(Row::text(amber(&format!("  {line}"))));
+            }
+        }
         if exec::needs_message(option) {
-            let cursor = if v.editing { "\u{258f}" } else { "" };
-            rows.push(Row::text(format!(
-                "  {}  {}{}",
-                strong("Commit message"),
-                clip(&safe(&v.message), inner.saturating_sub(20), '\u{2026}'),
-                pink(cursor)
-            )));
+            rows.push(Row::blank());
+            rows.extend(self.message_rows(v, inner));
         }
         rows.push(Row::blank());
         rows.push(Row::head(strong("  What happens, in order")));
@@ -1742,25 +2015,6 @@ impl State {
                     faint(&format!("{}", n + 1)),
                     pink(&safe(&step.verb))
                 )));
-            }
-        }
-        // What it can change, so nothing is a surprise.
-        let mut flags = Vec::new();
-        if option.writes {
-            flags.push("changes the repository");
-        }
-        if option.touches_remote {
-            flags.push("talks to the remote");
-        }
-        if option.removes_files {
-            flags.push("deletes a folder");
-        }
-        if !flags.is_empty() {
-            for line in wrap(
-                &format!("It {}.", flags.join(", ")),
-                inner.saturating_sub(4),
-            ) {
-                rows.push(Row::text(amber(&format!("  {line}"))));
             }
         }
         if !exec::runs_here(option) {
@@ -1910,7 +2164,9 @@ impl State {
             plural(v.entries.len(), "item", "items")
         );
         if will.iter().any(|e| exec::needs_message(&e.option)) {
-            intro.push_str(" Saves are committed as \"wip: save work left in <worktree>\".");
+            intro.push_str(
+                " Each save uses the message drafted for it: up and down pick one, e edits it.",
+            );
         }
         let mut rows: Vec<Row> = wrap(&intro, inner.saturating_sub(4))
             .into_iter()
@@ -1933,6 +2189,11 @@ impl State {
             rows.push(Row::head(strong("  Will run")));
         }
         for entry in &will {
+            let index = v
+                .entries
+                .iter()
+                .position(|e| std::ptr::eq(e, *entry))
+                .unwrap_or(0);
             rows.push(Row::text(name(entry)));
             // Every step in full: a folder that is deleted is never left to a
             // guess, and a step cut short would hide what it does.
@@ -1948,6 +2209,33 @@ impl State {
                         " ".repeat(4 + 1 + 1 + 15)
                     };
                     rows.push(Row::text(format!("{lead} {line}")));
+                }
+            }
+            // The message this item commits with, whole, under its steps. The
+            // selected one has the cursor, so the window follows it.
+            if exec::needs_message(&entry.option) {
+                let on = v.selected == Some(index);
+                let cursor = if on && v.editing { "\u{258f}" } else { "" };
+                let room = inner.saturating_sub(4 + 17 + 1);
+                let shown = format!("{}{cursor}", safe(&entry.message));
+                let lines = wrap(&shown, room);
+                let lines = if lines.is_empty() {
+                    vec![String::new()]
+                } else {
+                    lines
+                };
+                for (i, line) in lines.iter().enumerate() {
+                    let lead = if i == 0 {
+                        format!(
+                            "    {} {}",
+                            pink(mark(on)),
+                            faint(&cell("message", 15, '\u{2026}'))
+                        )
+                    } else {
+                        " ".repeat(4 + 1 + 1 + 15)
+                    };
+                    let line = if on { strong(line) } else { line.clone() };
+                    rows.push(Row::item(format!("{lead} {line}"), index, on));
                 }
             }
         }

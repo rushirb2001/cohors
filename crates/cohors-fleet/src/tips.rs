@@ -80,13 +80,32 @@ pub struct TipEnv {
     pub cohors: Option<PathBuf>,
 }
 
+/// Whether tips are turned off, given the value of `COHORS_NO_TIPS`: set to
+/// anything but `0` or empty. Takes the value so a test needs no environment.
+fn tips_off_by(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Whether the person turned tips off (`COHORS_NO_TIPS`). That silences what
+/// cohors offers unasked; it does not stop a command the person typed.
+pub fn tips_off() -> bool {
+    tips_off_by(std::env::var_os("COHORS_NO_TIPS").as_deref())
+}
+
 impl TipEnv {
-    /// This machine's. `None` when tips are turned off (`COHORS_NO_TIPS`
-    /// set to anything but `0` or empty) or there is no home folder.
+    /// This machine's. `None` when tips are turned off (see [`tips_off`]) or
+    /// there is no home folder.
     pub fn from_env() -> Option<Self> {
-        if std::env::var_os("COHORS_NO_TIPS").is_some_and(|v| !v.is_empty() && v != "0") {
+        if tips_off() {
             return None;
         }
+        Self::of_this_machine()
+    }
+
+    /// This machine's, whatever the tips switch says: for a command the person
+    /// asked for by name (`cohors connect`), which has to work for someone who
+    /// turned the unasked offers off. `None` only when there is no home folder.
+    pub fn of_this_machine() -> Option<Self> {
         let home = cohors_config::paths::home_dir().ok()?.into_std_path_buf();
         let path = std::env::var_os("PATH").unwrap_or_default();
         let (claude_dir, claude_json) = match std::env::var_os("CLAUDE_CONFIG_DIR") {
@@ -683,5 +702,16 @@ mod tests {
             read_bounded(&env.home.join("absent"), 10),
             Bounded::Missing
         ));
+    }
+
+    /// `COHORS_NO_TIPS` is read by value, so this needs no environment.
+    #[test]
+    fn tips_are_off_for_any_value_but_unset_empty_or_zero() {
+        use std::ffi::OsStr;
+        assert!(!tips_off_by(None));
+        assert!(!tips_off_by(Some(OsStr::new(""))));
+        assert!(!tips_off_by(Some(OsStr::new("0"))));
+        assert!(tips_off_by(Some(OsStr::new("1"))));
+        assert!(tips_off_by(Some(OsStr::new("yes"))));
     }
 }

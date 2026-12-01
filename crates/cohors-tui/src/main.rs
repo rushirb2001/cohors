@@ -115,6 +115,7 @@ fn main() -> anyhow::Result<()> {
         Some(
             Command::Init { .. }
                 | Command::Config { .. }
+                | Command::Connect { .. }
                 | Command::Discover { .. }
                 | Command::Scan { .. }
                 | Command::Overview { .. }
@@ -143,6 +144,7 @@ fn main() -> anyhow::Result<()> {
     let result = match &cli.command {
         Some(Command::Init { force, yes }) => commands::init(&cli, *force, *yes),
         Some(Command::Config { action }) => commands::config(&cli, action.as_ref()),
+        Some(Command::Connect { remove }) => commands::connect_agents(*remove),
         Some(Command::Discover { deep, json }) => commands::discover(&cli, *deep, *json),
         Some(Command::Scan { deep, select, json }) => {
             commands::scan(&cli, select.as_deref(), *json, *deep)

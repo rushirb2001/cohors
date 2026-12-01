@@ -3,7 +3,7 @@ source: crates/cohors-tui/src/ui/tests.rs
 expression: "render_to_string(&app, 100, 24)"
 ---
  cohors  ~/projects (+1 more)   5 repositories. 3 have work at risk, 1 needs a loo…  scanned 2m ago 
- 1 not backed up  1 stashes  15 uncommitted  0 stale  0 tasks  0 commits 7d                         
+ 1 not backed up  1 stashes  15 uncommitted  0 stale  0 commits 7d                                  
 ╭─  1  ▶ Do next ──────────────────────────────────────────────────────────────────────────────────╮
 │▸ RISK      Check 1 repository that could not be read    Nothing else is known about legacy-bill… │
 │  WARN   P  ╔════════════════════════════════════════════════════════════════════════╗ne: paymen… │
@@ -15,14 +15,14 @@ expression: "render_to_string(&app, 100, 24)"
 │  WARN  paym║ :commit <message>          │ commit every change in the targets (asks  ║   2h  Push │
 │  WARN  web-║ :!<cmd>                    │ run any shell command across the targets  ║  20m  Pull │
 ╰────────────║ :sort <name·dirty·recent>  │ change the sort order                     ║────────────╯
-╭─  3  ✓ Open║ :dirty   /<text>           │ needs-attention · fuzzy filter            ║────────────╮
-│ No launchpa║ :jump <repo>               │ move the cursor to a repo                 ║            │
-│ here once a║ :standup  :tasks           │ your commits · the launchpad              ║            │
+╭─  4  ● Comm║ :dirty   /<text>           │ needs-attention · fuzzy filter            ║────────────╮
+│ No commits ║ :jump <repo>               │ move the cursor to a repo                 ║            │
+│            ║ :standup  :tasks           │ your commits · the launchpad              ║            │
 ╰────────────║ :refresh  :quit            │ rescan · exit                             ║────────────╯
 ╭─  5  ▤ Repo╟────────────────────────────┴───────────────────────────────────────────╢────────────╮
 │        repo║          ⏎ run · tab complete · ↑/↓ earlier lines · Esc cancel         ║ast commit  │
 │  RISK  lega╚════════════════════════════════════════════════════════════════════════╝ould not r… │
-│  WARN  payments          main      ↑2              ·    3    1      1      ·    2h  fix: retry … │
+│  WARN  payments                main       ↑2              ·    3    1      1    2h  fix: retry … │
 │   ↓ 3 more                                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-  1-5  card  tab  next  ↑↓  move  s  standup  t  tasks  :  command  r  rescan  ?  help  q  quit
+  1-5  card    tab  next    ↑↓  move    s  standup    :  command    r  rescan    ?  help    q  quit

@@ -8,10 +8,10 @@ expression: "render_to_string(&app, 110, 50)"
 │ ▀▐▖▀█▀▗▌▀   5 repositories. 3 have work at risk, 1 needs a look, 1 is clean.                scanned 2m ago │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
                                                                                                               
-╭────────────────╮ ╭───────────────╮ ╭────────────────╮ ╭───────────────╮ ╭────────────────╮ ╭───────────────╮
-│ Not backed up  │ │ Stashes       │ │ Uncommitted    │ │ Stale fetch   │ │ Open tasks     │ │ Commits 7d    │
+╭───────────────────╮ ╭───────────────────╮ ╭────────────────────╮ ╭───────────────────╮ ╭───────────────────╮
+│ Not backed up     │ │ Stashes           │ │ Uncommitted        │ │ Stale fetch       │ │ Commits 7d        │
 │ 1  ╔══════════════════════════════════════════════════════════════════════════════════════════════════╗    │
-│ 2 c║ Confirm                                                                                          ║0   │
+│ 2 c║ Confirm                                                                                          ║    │
 ╰────╟──────────────────────────────────────────────────────────────────────────────────────────────────╢────╯
      ║ Remove worktrees? 11 folders will be deleted, 5 left alone, none forced                          ║     
 ╭─  1║                                                                                                  ║────╮
@@ -27,18 +27,18 @@ expression: "render_to_string(&app, 110, 50)"
 │  WA║ worktree remove; its branch stays)                                                               ║ull │
 ╰────║ web-app: worktree agent-06: remove the folder ~/code/web-app/.claude/worktrees/agent-06 (git     ║────╯
      ║ worktree remove; its branch stays)                                                               ║     
-╭─  3║ web-app: worktree agent-07: remove the folder ~/code/web-app/.claude/worktrees/agent-07 (git     ║────╮
+╭─  4║ web-app: worktree agent-07: remove the folder ~/code/web-app/.claude/worktrees/agent-07 (git     ║────╮
 │ No ║ worktree remove; its branch stays)                                                               ║    │
-│ onc║ web-app: worktree agent-08: remove the folder ~/code/web-app/.claude/worktrees/agent-08 (git     ║    │
+│    ║ web-app: worktree agent-08: remove the folder ~/code/web-app/.claude/worktrees/agent-08 (git     ║    │
 ╰────║ worktree remove; its branch stays)                                                               ║────╯
      ║ web-app: worktree agent-09: remove the folder ~/code/web-app/.claude/worktrees/agent-09 (git     ║     
 ╭─  5║ worktree remove; its branch stays)                                                               ║────╮
-│    ║ web-app: worktree agent-10: remove the folder ~/code/web-app/.claude/worktrees/agent-10 (git     ║it  │
-│  RI║ worktree remove; its branch stays)                                                               ║ r… │
-│  WA║ web-app: worktree agent-11: remove the folder ~/code/web-app/.claude/worktrees/agent-11 (git     ║y … │
-│  WA║ worktree remove; its branch stays)                                                               ║ d… │
-│  NO║ web-app: worktree busy-1: left alone, it has 2 uncommitted files that removing it would delete   ║n … │
-│    ║ web-app: worktree busy-2: left alone, it has 3 uncommitted files that removing it would delete   ║mp… │
+│    ║ web-app: worktree agent-10: remove the folder ~/code/web-app/.claude/worktrees/agent-10 (git     ║    │
+│  RI║ worktree remove; its branch stays)                                                               ║.g… │
+│  WA║ web-app: worktree agent-11: remove the folder ~/code/web-app/.claude/worktrees/agent-11 (git     ║xx  │
+│  WA║ worktree remove; its branch stays)                                                               ║r   │
+│  NO║ web-app: worktree busy-1: left alone, it has 2 uncommitted files that removing it would delete   ║ma… │
+│    ║ web-app: worktree busy-2: left alone, it has 3 uncommitted files that removing it would delete   ║s   │
 │    ║ and 3 more left alone (cohors remove-worktree -n names each reason)                              ║    │
 │    ╟──────────────────────────────────────────────────────────────────────────────────────────────────╢    │
 │    ║                                    y confirm · N / Esc cancel                                    ║    │
@@ -51,4 +51,4 @@ expression: "render_to_string(&app, 110, 50)"
 │                                                                                                            │
 │                                                                                                            │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  1-5  card  tab  next  ↑↓  move  s  standup  t  tasks  :  command  r  rescan  ?  help  q  quit
+  1-5  card    tab  next    ↑↓  move    s  standup    :  command    r  rescan    ?  help    q  quit

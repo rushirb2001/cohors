@@ -62,6 +62,14 @@ impl Overview {
     pub fn at_risk(&self) -> impl Iterator<Item = &RepoLine> {
         self.repos.iter().filter(|r| r.at_risk)
     }
+
+    /// Whether any repository has a launchpad file (`.cohors/repo.json`). Until
+    /// one does, the launchpad has nothing to show, so a dashboard leaves its
+    /// tasks card, its tasks figure and their key out rather than spend rows
+    /// on "0 open tasks, no launchpad files yet".
+    pub fn launchpad_in_use(&self) -> bool {
+        self.figures.configured_repos > 0
+    }
 }
 
 /// The key numbers. Every count of "repositories" is a number of repositories;

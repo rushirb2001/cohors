@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Clear all                                                 agents left work in 2 places   │
+│   2 of 2 items run. Each runs its recommended option; a step that does not finish stops      │
+│   the rest of that item. Each save uses the message drafted for it: up and down pick one,    │
+│   e edits it.                                                                                │
+│                                                                                              │
+│   Will run                                                                                   │
+│   api/pay  Save: commit and push                                                             │
+│     1 commit          1 uncommitted file in worktree pay, on pay                             │
+│     2 push            2 commits on pay to its remote (a new branch is published, nothing is  │
+│                       forced)                                                                │
+│     ▸ message         feat(cart): update 2 files                                             │
+│   api/cart  Save: commit and push                                                            │
+│     1 commit          3 uncommitted files in worktree cart, on cart                          │
+│     2 push            the commits on cart to its remote (a new branch is published, nothing  │
+│                                                                                              │
+│   ↓ 2 more below                                                                             │
+│                                                                                              │
+│                                        ╭───────────────────╮ ╭─────────────────╮ ╭───────╮   │
+│                                        │ y  yes, clear all │ │ e  edit message │ │ n  no │   │
+│                                        ╰───────────────────╯ ╰─────────────────╯ ╰───────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

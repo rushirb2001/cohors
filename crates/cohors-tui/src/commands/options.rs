@@ -125,6 +125,13 @@ pub fn render(report: &OptionsReport, width: Option<usize>, color: bool) -> Stri
                 out.push_str(&format!("{pad}{}\n", dim(color, &line)));
             }
         }
+        // The commit message cohors drafted, for an option that commits. The
+        // command's `<message>` is the person's to fill in: this is a start.
+        if let Some(message) = &option.message {
+            for line in lines(&format!("message drafted from the work: {message}"), width) {
+                out.push_str(&format!("{pad}{}\n", dim(color, &line)));
+            }
+        }
         // What it can change, so nothing is a surprise.
         let mut flags = Vec::new();
         if option.writes {
@@ -191,6 +198,31 @@ mod tests {
         assert!(text.contains("1. "), "{text}");
     }
 
+    /// An option that commits says which message was drafted for it, and one
+    /// that does not says nothing of the kind.
+    #[test]
+    fn an_option_that_commits_shows_the_message_drafted_for_it() {
+        let r = report_for("web-app/empty-cart");
+        let text = render(&r, None, false);
+        let drafted = r
+            .options
+            .iter()
+            .filter_map(|o| o.message.as_deref())
+            .collect::<Vec<_>>();
+        assert!(!drafted.is_empty(), "a save carries a message: {r:?}");
+        for message in &drafted {
+            assert!(
+                text.contains(&format!("message drafted from the work: {message}")),
+                "{text}"
+            );
+        }
+        // Once per option that commits, and for no other.
+        assert_eq!(
+            text.matches("message drafted from the work").count(),
+            r.options.iter().filter(|o| o.needs_message()).count()
+        );
+    }
+
     #[test]
     fn what_an_option_can_change_is_said() {
         let r = report_for("web-app/cart-drawer");
@@ -212,7 +244,11 @@ mod tests {
                     .map(|w| format!("{}/{}", repo.name, w.name)),
             );
             for key in keys {
-                let report = cohors_fleet::options_report(&fleet, &key, None, NOW).unwrap();
+                let mut report = cohors_fleet::options_report(&fleet, &key, None, NOW).unwrap();
+                // Only the drafted message is added to the core's list.
+                for option in &mut report.options {
+                    option.message = None;
+                }
                 let value = serde_json::to_value(&report).unwrap();
                 let target = cohors_core::find_target(&fleet, &key).unwrap();
                 let want = serde_json::to_value(cohors_core::options::options(&target, None, NOW))

@@ -28,6 +28,7 @@
 
 pub mod agents;
 pub mod attention;
+pub mod commit_message;
 pub mod demo;
 pub mod detail;
 pub mod fuzzy;
@@ -69,7 +70,9 @@ pub use overview::{
     fleet_activity, overview,
 };
 pub use provider::RepoProvider;
-pub use search::{SearchHit, SearchKind, is_sensitive_dir, is_sensitive_path, search_metadata};
+pub use search::{
+    SearchHit, SearchKind, contains_secret, is_sensitive_dir, is_sensitive_path, search_metadata,
+};
 pub use select::{
     AttentionLevel, ParseSelectorError, Selector, expand_tilde as expand_selector_tilde, glob_name,
     parse_shorthand, resolve,

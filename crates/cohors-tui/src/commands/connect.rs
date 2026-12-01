@@ -1,60 +1,90 @@
 //! Connecting cohors to the AI agents on this machine, so a person can ask
-//! any of them about their repositories without setting anything up by hand.
+//! any of them about their repositories without setting anything up by hand,
+//! and taking it out again.
 //!
-//! cohors finds the agents that are installed and do not have cohors yet
-//! (Claude Code, Codex, Gemini CLI, VS Code, Cursor, Windsurf) and lists them
-//! as a tick-box list, all ticked; the person keeps one, some or all. Each
-//! ticked agent is registered the way that agent documents: its own
-//! `mcp add` command where it has one, otherwise one entry added to its MCP
-//! settings file (the old file kept as `.bak`). The server registered is
-//! read-only: no write or run flags.
+//! cohors knows six agents (Claude Code, Codex, Gemini CLI, VS Code, Cursor,
+//! Windsurf) and lists every one of them, so the list reads the same on every
+//! machine. An agent that is not installed says `not installed` and cannot be
+//! ticked; so does one that already has cohors. Nothing is ticked to start
+//! with: the person chooses, and only what they tick is touched. Each ticked
+//! agent is registered the way that agent documents: its own `mcp add` command
+//! where it has one, otherwise one entry added to its MCP settings file (the
+//! old file kept as `.bak`). The server registered is read-only: no write or
+//! run flags.
 //!
-//! `cohors init` asks every time it runs; the first plain `cohors` asks once,
-//! and a marker in the cache folder keeps it from asking again whatever the
-//! answer was. Nothing is asked away from a terminal.
+//! `cohors connect --remove` is the way back: the same list, but of the agents
+//! that have cohors, and what is ticked has its cohors entry taken out (the
+//! agent's own `mcp remove` command, or the entry deleted from its settings
+//! file with the old one kept as `.bak`).
+//!
+//! `cohors init` and `cohors connect` ask every time; the first plain `cohors`
+//! asks once, after the screens that show what it found, and a marker in the
+//! cache folder keeps it from asking again whatever the answer was. Nothing is
+//! asked away from a terminal.
+//!
+//! The first-run offer is unasked, so turning the tips off (`COHORS_NO_TIPS`)
+//! silences it and it stays quiet when it cannot start. `cohors connect` is
+//! asked for, so the tips switch does not apply to it, and when it cannot start
+//! (no home folder, cohors cannot tell where its own program is) it says why
+//! and exits non-zero rather than finishing with no output.
+//!
+//! Nothing printed here names a program's internal path: errors say the
+//! program's own name, never the folder an installer put a shim in.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+
+use cohors_fleet::tips::TipEnv;
 
 use super::{dim, pick, sgr};
 
 /// The marker that says the first run has asked.
 const ASKED: &str = "agents-offered";
 
+/// What to type to undo the connecting, said wherever it is offered.
+pub const REMOVE_HINT: &str = "cohors connect --remove takes cohors out of an agent again.";
+
 /// When the offer is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
-    /// `cohors init`: whenever an agent does not have cohors yet.
+    /// `cohors init`: whenever an agent can be connected.
     Always,
     /// The first plain `cohors`: once, ever.
     Once,
 }
 
-/// How an agent is told about cohors.
+/// Whether the list adds cohors to agents or takes it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Add,
+    Remove,
+}
+
+/// How an agent is told about cohors (or told to forget it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum How {
     /// Run its own command.
     Command { program: String, args: Vec<String> },
-    /// Add a server to its MCP settings file, under `mcpServers`.
+    /// Add a server to its MCP settings file, under `mcpServers`, or take it out.
     File(PathBuf),
 }
 
-/// One agent that can be connected.
+/// One agent that can be connected (or disconnected).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
     pub name: &'static str,
     pub how: How,
+    /// This agent is having cohors taken out, not put in.
+    pub removes: bool,
 }
 
 impl Agent {
     /// What the list says beside the name: the command it runs, or the file
-    /// it adds to.
+    /// it changes.
     pub fn note(&self, home: &Path) -> String {
         match &self.how {
             How::Command { program, args } => {
-                let program = Path::new(program)
-                    .file_name()
-                    .map_or(program.clone(), |n| n.to_string_lossy().into_owned());
+                let program = bare_name(program);
                 // The command's name, not its arguments (VS Code's is JSON).
                 let words: Vec<&str> = args
                     .iter()
@@ -64,18 +94,44 @@ impl Agent {
                     .collect();
                 format!("{program} {}", words.join(" "))
             }
-            How::File(file) => format!("adds to {}", tilde(file, home)),
+            How::File(file) => format!(
+                "{} {}",
+                if self.removes {
+                    "removes from"
+                } else {
+                    "adds to"
+                },
+                tilde(file, home)
+            ),
         }
     }
+}
+
+/// A program as its own name (`claude`), never the folder it was found in: an
+/// installer's shim folder is internal and means nothing to the person.
+fn bare_name(program: &str) -> String {
+    Path::new(program)
+        .file_name()
+        .map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Claude Code, as the setup tips read it from its own settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claude {
+    NotInstalled,
+    /// Installed: its program, and whether it has cohors (`None`: its settings
+    /// could not be read reliably, so nothing is assumed either way).
+    Installed {
+        program: String,
+        connected: Option<bool>,
+    },
 }
 
 /// Where cohors looks: the home folder and the program search path.
 pub struct Machine {
     pub home: PathBuf,
     pub path: std::ffi::OsString,
-    /// Claude Code's program, when it is installed and does not have cohors
-    /// (from the setup tips, which read its settings carefully).
-    pub claude: Option<String>,
+    pub claude: Claude,
 }
 
 /// `program` on the search path, as a full path.
@@ -100,69 +156,203 @@ fn vscode_user(home: &Path) -> PathBuf {
     }
 }
 
-/// The agents on `machine` that could be connected to `cohors` (an absolute
-/// path) and are not yet, in a fixed order.
-pub fn agents(machine: &Machine, cohors: &Path) -> Vec<Agent> {
+/// One agent as found on the machine: whether it is there, whether it has
+/// cohors, and what each direction would do.
+struct Probe {
+    name: &'static str,
+    installed: bool,
+    /// `None`: could not tell.
+    connected: Option<bool>,
+    add: How,
+    remove: How,
+}
+
+fn command(program: &str, args: &[&str]) -> How {
+    How::Command {
+        program: program.to_string(),
+        args: strings(args),
+    }
+}
+
+/// The six agents, in a fixed order, as this machine has them.
+fn probes(machine: &Machine, cohors: &Path) -> Vec<Probe> {
     let exe = cohors.display().to_string();
     let home = &machine.home;
     let mut found = Vec::new();
-    if let Some(claude) = &machine.claude {
-        found.push(Agent {
-            name: "Claude Code",
-            how: How::Command {
-                program: claude.clone(),
-                args: strings(&["mcp", "add", "--scope", "user", "cohors", "--", &exe, "mcp"]),
-            },
-        });
-    }
-    if let Some(codex) = on_path("codex", &machine.path)
-        && !names_cohors(&home.join(".codex/config.toml"), "[mcp_servers.cohors]")
-    {
-        found.push(Agent {
-            name: "Codex",
-            how: How::Command {
-                program: codex.display().to_string(),
-                args: strings(&["mcp", "add", "cohors", "--", &exe, "mcp"]),
-            },
-        });
-    }
-    if let Some(gemini) = on_path("gemini", &machine.path)
-        && !names_cohors(&home.join(".gemini/settings.json"), "\"cohors\"")
-    {
-        found.push(Agent {
-            name: "Gemini CLI",
-            how: How::Command {
-                program: gemini.display().to_string(),
-                args: strings(&["mcp", "add", "-s", "user", "cohors", &exe, "mcp"]),
-            },
-        });
-    }
-    if let Some(code) = on_path("code", &machine.path)
-        && !names_cohors(&vscode_user(home).join("mcp.json"), "\"cohors\"")
-    {
-        let server = serde_json::json!({ "name": "cohors", "command": exe, "args": ["mcp"] });
-        found.push(Agent {
-            name: "VS Code",
-            how: How::Command {
-                program: code.display().to_string(),
-                args: vec!["--add-mcp".into(), server.to_string()],
-            },
-        });
-    }
+
+    let (claude_program, claude_installed, claude_connected) = match &machine.claude {
+        Claude::NotInstalled => ("claude".to_string(), false, Some(false)),
+        Claude::Installed { program, connected } => (program.clone(), true, *connected),
+    };
+    found.push(Probe {
+        name: "Claude Code",
+        installed: claude_installed,
+        connected: claude_connected,
+        add: command(
+            &claude_program,
+            &["mcp", "add", "--scope", "user", "cohors", "--", &exe, "mcp"],
+        ),
+        remove: command(
+            &claude_program,
+            &["mcp", "remove", "--scope", "user", "cohors"],
+        ),
+    });
+
+    let codex = on_path("codex", &machine.path);
+    found.push(Probe {
+        name: "Codex",
+        installed: codex.is_some(),
+        connected: Some(names_cohors(
+            &home.join(".codex/config.toml"),
+            "[mcp_servers.cohors]",
+        )),
+        add: command(
+            &codex
+                .as_ref()
+                .map_or("codex".into(), |p| p.display().to_string()),
+            &["mcp", "add", "cohors", "--", &exe, "mcp"],
+        ),
+        remove: command(
+            &codex
+                .as_ref()
+                .map_or("codex".into(), |p| p.display().to_string()),
+            &["mcp", "remove", "cohors"],
+        ),
+    });
+
+    let gemini = on_path("gemini", &machine.path);
+    let gemini_program = gemini
+        .as_ref()
+        .map_or("gemini".into(), |p| p.display().to_string());
+    found.push(Probe {
+        name: "Gemini CLI",
+        installed: gemini.is_some(),
+        connected: Some(names_cohors(
+            &home.join(".gemini/settings.json"),
+            "\"cohors\"",
+        )),
+        add: command(
+            &gemini_program,
+            &["mcp", "add", "-s", "user", "cohors", &exe, "mcp"],
+        ),
+        remove: command(&gemini_program, &["mcp", "remove", "-s", "user", "cohors"]),
+    });
+
+    let code = on_path("code", &machine.path);
+    let vscode_file = vscode_user(home).join("mcp.json");
+    let server = serde_json::json!({ "name": "cohors", "command": exe, "args": ["mcp"] });
+    found.push(Probe {
+        name: "VS Code",
+        installed: code.is_some(),
+        connected: Some(names_cohors(&vscode_file, "\"cohors\"")),
+        add: How::Command {
+            program: code
+                .as_ref()
+                .map_or("code".into(), |p| p.display().to_string()),
+            args: vec!["--add-mcp".into(), server.to_string()],
+        },
+        // VS Code has a command to add a server and none to remove one.
+        remove: How::File(vscode_file),
+    });
+
     for (name, folder, file) in [
         ("Cursor", ".cursor", "mcp.json"),
         ("Windsurf", ".codeium/windsurf", "mcp_config.json"),
     ] {
         let folder = home.join(folder);
         let file = folder.join(file);
-        if folder.is_dir() && !names_cohors(&file, "\"cohors\"") {
-            found.push(Agent {
-                name,
-                how: How::File(file),
-            });
-        }
+        found.push(Probe {
+            name,
+            installed: folder.is_dir(),
+            connected: Some(names_cohors(&file, "\"cohors\"")),
+            add: How::File(file.clone()),
+            remove: How::File(file),
+        });
     }
     found
+}
+
+/// What one line of the list is: an agent that can be ticked, or one that
+/// cannot, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Ready(Agent),
+    Unavailable(&'static str),
+}
+
+/// One line of the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: &'static str,
+    pub state: State,
+}
+
+/// Every agent cohors knows, each ready or saying why not, for `mode`.
+pub fn entries(machine: &Machine, cohors: &Path, mode: Mode) -> Vec<Entry> {
+    probes(machine, cohors)
+        .into_iter()
+        .map(|p| {
+            let state = if !p.installed {
+                State::Unavailable("not installed")
+            } else {
+                match (mode, p.connected) {
+                    (_, None) => State::Unavailable("its settings could not be read"),
+                    (Mode::Add, Some(false)) => State::Ready(Agent {
+                        name: p.name,
+                        how: p.add,
+                        removes: false,
+                    }),
+                    (Mode::Add, Some(true)) => State::Unavailable("already connected"),
+                    (Mode::Remove, Some(true)) => State::Ready(Agent {
+                        name: p.name,
+                        how: p.remove,
+                        removes: true,
+                    }),
+                    (Mode::Remove, Some(false)) => State::Unavailable("cohors is not in it"),
+                }
+            };
+            Entry {
+                name: p.name,
+                state,
+            }
+        })
+        .collect()
+}
+
+/// The agents that can be connected to `cohors` (an absolute path): installed
+/// and without it, in a fixed order. (The tests' shorthand for the ready
+/// entries of [`entries`].)
+#[cfg(test)]
+fn agents(machine: &Machine, cohors: &Path) -> Vec<Agent> {
+    entries(machine, cohors, Mode::Add)
+        .into_iter()
+        .filter_map(|e| match e.state {
+            State::Ready(agent) => Some(agent),
+            State::Unavailable(_) => None,
+        })
+        .collect()
+}
+
+/// The list's rows: nothing ticked, and the agents that cannot be picked
+/// shown with why and locked.
+pub fn rows(entries: &[Entry], home: &Path) -> Vec<pick::Row> {
+    entries
+        .iter()
+        .map(|e| match &e.state {
+            State::Ready(agent) => pick::Row {
+                label: e.name.to_string(),
+                note: agent.note(home),
+                on: false,
+                locked: false,
+            },
+            State::Unavailable(why) => pick::Row {
+                label: e.name.to_string(),
+                note: (*why).to_string(),
+                on: false,
+                locked: true,
+            },
+        })
+        .collect()
 }
 
 fn strings(parts: &[&str]) -> Vec<String> {
@@ -192,37 +382,116 @@ pub fn add_server(text: Option<&str>, cohors: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Connect one agent. `Ok` with what was done, or `Err` with why not.
-fn connect(agent: &Agent, cohors: &Path) -> Result<String, String> {
+/// `text` (an MCP settings file) without its cohors server, under `mcpServers`
+/// and under `servers` (VS Code's own key). `Ok(None)` when it had none, so
+/// there is nothing to write; an error, and nothing to write, when the file is
+/// not a JSON object. Every other entry and setting is kept.
+pub fn remove_server(text: &str) -> Result<Option<String>, String> {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("not valid JSON ({e})"))?;
+    let root = doc.as_object_mut().ok_or("not a JSON object")?;
+    let mut removed = false;
+    for key in ["mcpServers", "servers"] {
+        if let Some(servers) = root.get_mut(key).and_then(|v| v.as_object_mut()) {
+            removed |= servers.remove("cohors").is_some();
+        }
+    }
+    if !removed {
+        return Ok(None);
+    }
+    serde_json::to_string_pretty(&doc)
+        .map(|s| Some(s + "\n"))
+        .map_err(|e| e.to_string())
+}
+
+/// The backup name of `file`: `mcp.json.bak`.
+fn backup_of(file: &Path) -> PathBuf {
+    let mut bak = file.to_path_buf().into_os_string();
+    bak.push(".bak");
+    PathBuf::from(bak)
+}
+
+/// What a failing program said, as one line that names no internal path.
+///
+/// A path to the program itself, through a `shim` folder, or inside a hidden
+/// folder (`~/.claude/local/...`, where an installer keeps its own files)
+/// becomes just its file name, so the person reads `claude`, not where the
+/// installer hid it. Any other path under the home folder reads `~/...`.
+fn plain_error(said: &str, program: &str, home: &Path) -> String {
+    let home = home.display().to_string();
+    said.split_whitespace()
+        .map(|word| {
+            // Punctuation after a path (`claude:`, `(see x)`) is not part of it.
+            let path = word.trim_end_matches([':', ',', ';', ')', '\'', '"', '.']);
+            let tail = &word[path.len()..];
+            if !path.contains(['/', '\\']) {
+                return word.to_string();
+            }
+            let internal = path == program
+                || path.to_ascii_lowercase().contains("shim")
+                || path
+                    .split(['/', '\\'])
+                    .any(|part| part.len() > 1 && part.starts_with('.') && part != "..");
+            if internal {
+                format!("{}{tail}", bare_name(path))
+            } else if !home.is_empty() && path.contains(&home) {
+                format!("{}{tail}", path.replace(&home, "~"))
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Do `agent`'s change. `Ok` with what was done, or `Err` with why not (said
+/// in the program's own name, never an internal path).
+fn apply(agent: &Agent, cohors: &Path, home: &Path) -> Result<String, String> {
+    let done = if agent.removes { "removed" } else { "added" };
     match &agent.how {
         How::Command { program, args } => {
             let out = std::process::Command::new(program)
                 .args(args)
                 .output()
-                .map_err(|e| format!("could not start it ({e})"))?;
+                .map_err(|e| {
+                    plain_error(
+                        &format!("could not start {} ({e})", bare_name(program)),
+                        program,
+                        home,
+                    )
+                })?;
             if out.status.success() {
-                Ok("added".into())
+                Ok(done.into())
             } else {
                 let err = String::from_utf8_lossy(&out.stderr);
                 let line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-                Err(format!("it said: {}", line.trim()))
+                Err(format!(
+                    "it said: {}",
+                    plain_error(line.trim(), program, home)
+                ))
             }
         }
         How::File(file) => {
             let old = std::fs::read_to_string(file).ok();
-            let new = add_server(old.as_deref(), &cohors.display().to_string())?;
+            let new = if agent.removes {
+                match remove_server(old.as_deref().unwrap_or("{}"))? {
+                    Some(new) => new,
+                    None => return Ok("was not in it".into()),
+                }
+            } else {
+                add_server(old.as_deref(), &cohors.display().to_string())?
+            };
             if old.is_some() {
-                let mut bak = file.clone().into_os_string();
-                bak.push(".bak");
-                std::fs::copy(file, &bak).map_err(|e| format!("could not keep a backup ({e})"))?;
+                std::fs::copy(file, backup_of(file))
+                    .map_err(|e| format!("could not keep a backup ({e})"))?;
             }
             std::fs::write(file, new).map_err(|e| format!("could not write it ({e})"))?;
-            Ok("added".into())
+            Ok(done.into())
         }
     }
 }
 
-/// What a person types to do it themselves.
+/// What a person types to do it themselves: the program by its own name.
 fn by_hand(agent: &Agent, cohors: &Path) -> String {
     match &agent.how {
         How::Command { program, args } => {
@@ -235,12 +504,16 @@ fn by_hand(agent: &Agent, cohors: &Path) -> String {
                     format!("'{}'", s.replace('\'', r"'\''"))
                 }
             };
-            std::iter::once(program.as_str())
-                .chain(args.iter().map(String::as_str))
-                .map(quote)
+            std::iter::once(bare_name(program))
+                .chain(args.iter().cloned())
+                .map(|w| quote(&w))
                 .collect::<Vec<_>>()
                 .join(" ")
         }
+        How::File(file) if agent.removes => format!(
+            "delete the \"cohors\" entry under mcpServers in {}",
+            file.display()
+        ),
         How::File(file) => format!(
             "add \"cohors\": {{\"command\": \"{}\", \"args\": [\"mcp\"]}} under mcpServers in {}",
             cohors.display(),
@@ -264,70 +537,188 @@ const LIST: pick::Labels = pick::Labels {
     band: "Connect",
 };
 
-/// Offer to connect the agents on this machine, and connect the ones the
-/// person keeps ticked. Every failure is reported in a line and never stops
-/// the command that asked.
-pub fn offer(when: When, color: bool) {
-    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
-        return;
+/// The words on the list for taking cohors out.
+const REMOVE_LIST: pick::Labels = pick::Labels {
+    frame: "cohors connect --remove",
+    title: "Disconnect your AI agents",
+    note: "tick the ones to take cohors out of",
+    band: "Disconnect",
+};
+
+/// Said when there is no home folder to look in.
+const NO_HOME: &str =
+    "cohors could not find your home folder, so it cannot tell which agents are installed.";
+
+/// Said when cohors cannot tell where its own program is, so it has nothing
+/// to register.
+const NO_PROGRAM: &str =
+    "cohors could not tell where its own program is, so it cannot register it with an agent.";
+
+/// What a run needs from this machine before it can list anything.
+struct Setup {
+    machine: Machine,
+    /// The cohors program to register. Taking cohors out needs none, so it is
+    /// empty then.
+    cohors: PathBuf,
+    /// The marker that says the first run has asked (`None`: no cache folder).
+    marker: Option<PathBuf>,
+}
+
+/// This machine's environment for a run. What is offered unasked (`Once`)
+/// honours the tips switch; a command the person typed (`Always`) does not,
+/// because someone who turned the tips off still wants `cohors connect
+/// --remove` to work. `machine` reads the environment, and is not called when
+/// the switch says not to.
+fn read_env(
+    when: When,
+    tips_off: bool,
+    machine: impl FnOnce() -> Option<TipEnv>,
+) -> Option<TipEnv> {
+    if when == When::Once && tips_off {
+        None
+    } else {
+        machine()
     }
-    let Some(env) = cohors_fleet::tips::TipEnv::from_env() else {
-        return;
+}
+
+/// This machine's agents, as the setup tips read them. `Err` says why there is
+/// nothing to list.
+fn setup(mode: Mode, env: Option<TipEnv>) -> Result<Setup, String> {
+    let env = env.ok_or_else(|| NO_HOME.to_string())?;
+    // Taking cohors out needs no path to it; putting it in does.
+    let cohors = match (mode, env.cohors.clone()) {
+        (_, Some(path)) => path,
+        (Mode::Remove, None) => PathBuf::new(),
+        (Mode::Add, None) => return Err(NO_PROGRAM.to_string()),
+    };
+    let claude = match cohors_fleet::tips::detect(&env).claude {
+        None => Claude::NotInstalled,
+        Some(c) => Claude::Installed {
+            program: c.cli,
+            connected: c.has_cohors,
+        },
     };
     let marker = env.cache_dir.as_ref().map(|dir| dir.join(ASKED));
-    if when == When::Once && marker.as_ref().is_some_and(|m| m.exists()) {
-        return;
+    Ok(Setup {
+        machine: Machine {
+            home: env.home,
+            path: env.path,
+            claude,
+        },
+        cohors,
+        marker,
+    })
+}
+
+/// What a run that could not start tells the person. An offer made in passing
+/// (`Once`) was never asked for, so it says nothing; a command the person typed
+/// (`Always`) must not end without a word, so it hands the reason back.
+fn why_not(when: When, why: String) -> Result<(), String> {
+    match when {
+        When::Once => Ok(()),
+        When::Always => Err(why),
     }
-    let Some(cohors) = env.cohors.clone() else {
-        return;
-    };
-    // Claude Code only when its settings say for sure that cohors is not
-    // there: a question that might be wrong is worse than none.
-    let claude = cohors_fleet::tips::detect(&env)
-        .claude
-        .filter(|c| c.has_cohors == Some(false))
-        .map(|c| c.cli);
-    let machine = Machine {
-        home: env.home.clone(),
-        path: env.path.clone(),
-        claude,
-    };
-    let found = agents(&machine, &cohors);
-    if found.is_empty() {
-        return;
+}
+
+/// Offer to connect the agents on this machine, and connect the ones the
+/// person ticks. A failure while connecting is reported in a line and never
+/// stops the command that asked. `Err` is only for a run that could not even
+/// start when it was asked for (`When::Always`): the reason, for the caller to
+/// say. The first-run offer (`When::Once`) is always `Ok`.
+pub fn offer(when: When, color: bool) -> Result<(), String> {
+    run(Mode::Add, when, color)
+}
+
+/// `cohors connect --remove`: list the agents that have cohors, and take it out
+/// of the ones the person ticks. `Err` is why it could not start.
+pub fn remove(color: bool) -> Result<(), String> {
+    run(Mode::Remove, When::Always, color)
+}
+
+fn run(mode: Mode, when: When, color: bool) -> Result<(), String> {
+    // Away from a terminal there is nothing to tick. `cohors connect` says so
+    // before it gets here; `cohors init` in a script stays quiet.
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Ok(());
     }
-    if let Some(marker) = &marker {
+    let env = read_env(
+        when,
+        cohors_fleet::tips::tips_off(),
+        TipEnv::of_this_machine,
+    );
+    let Setup {
+        machine,
+        cohors,
+        marker,
+    } = match setup(mode, env) {
+        Ok(setup) => setup,
+        Err(why) => return why_not(when, why),
+    };
+    if mode == Mode::Add && when == When::Once && marker.as_ref().is_some_and(|m| m.exists()) {
+        return Ok(());
+    }
+    let listed = entries(&machine, &cohors, mode);
+    let ready = listed
+        .iter()
+        .filter(|e| matches!(e.state, State::Ready(_)))
+        .count();
+    if ready == 0 {
+        // Asked for by name, it says why there is nothing to pick; a setup
+        // that asks in passing says nothing.
+        if when == When::Always {
+            println!(
+                "\n  {}",
+                dim(
+                    color,
+                    match mode {
+                        Mode::Add =>
+                            "No agent to connect: none is installed, or each has cohors already.",
+                        Mode::Remove => "No agent has cohors connected.",
+                    }
+                )
+            );
+        }
+        return Ok(());
+    }
+    if mode == Mode::Add
+        && let Some(marker) = &marker
+    {
         if let Some(dir) = marker.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::write(marker, "");
     }
 
-    let rows = found
-        .iter()
-        .map(|a| pick::Row {
-            label: a.name.to_string(),
-            note: a.note(&machine.home),
-            on: true,
-        })
-        .collect();
-    let mut picker = pick::Picker::new(rows);
-    let count = super::plural(found.len(), "AI agent", "AI agents");
-    let head = || {
-        super::masthead(
+    // Nothing is ticked to start with: the person chooses.
+    let mut picker = pick::Picker::new(rows(&listed, &machine.home)).noun("agent");
+    let count = super::plural(ready, "AI agent", "AI agents");
+    let head = || match mode {
+        Mode::Add => super::masthead(
             &format!("{count} can ask about your repositories"),
             "connect them to cohors",
             color,
-        )
+        ),
+        Mode::Remove => super::masthead(
+            &format!("{count} with cohors connected"),
+            "take it out of the ones you tick",
+            color,
+        ),
+    };
+    let labels = match mode {
+        Mode::Add => LIST,
+        Mode::Remove => REMOVE_LIST,
     };
     let chosen = if color {
-        pick::run_full(&mut picker, &head, LIST)
+        pick::run_full(&mut picker, &head, labels)
     } else {
         print!(
             "\n{}",
             super::section(
-                "connect your AI agents",
-                "each can then ask cohors, read-only",
+                match mode {
+                    Mode::Add => "connect your AI agents",
+                    Mode::Remove => "disconnect your AI agents",
+                },
+                labels.note,
                 color
             )
         );
@@ -340,14 +731,18 @@ pub fn offer(when: When, color: bool) {
                 "\n  {}",
                 dim(
                     color,
-                    "No agents connected. `cohors init` offers this again."
+                    match mode {
+                        Mode::Add => "No agents connected. `cohors connect` offers this again.",
+                        Mode::Remove => "Nothing was changed.",
+                    }
                 )
             );
-            return;
+            println!("  {}", dim(color, REMOVE_HINT));
+            return Ok(());
         }
         Err(e) => {
             println!("\n  Could not show the list of agents: {e}");
-            return;
+            return Ok(());
         }
     };
 
@@ -355,12 +750,18 @@ pub fn offer(when: When, color: bool) {
         "\n{}",
         super::section(
             "agents",
-            &super::plural(chosen.len(), "connected", "connected"),
+            match mode {
+                Mode::Add => "connected",
+                Mode::Remove => "disconnected",
+            },
             color
         )
     );
-    for agent in found.iter().filter(|a| chosen.iter().any(|c| c == a.name)) {
-        match connect(agent, &cohors) {
+    for entry in listed.iter().filter(|e| chosen.iter().any(|c| c == e.name)) {
+        let State::Ready(agent) = &entry.state else {
+            continue;
+        };
+        match apply(agent, &cohors, &machine.home) {
             Ok(_) => println!(
                 "  {} {}",
                 sgr(color, "38;2;120;190;130", "\u{2713}"),
@@ -379,13 +780,23 @@ pub fn offer(when: When, color: bool) {
             }
         }
     }
-    println!(
-        "\n  {}",
-        dim(
-            color,
-            "Start a new session in any of them and ask what your agents left behind. They can look, not change anything."
-        )
-    );
+    match mode {
+        Mode::Add => {
+            println!(
+                "\n  {}",
+                dim(
+                    color,
+                    "Start a new session in any of them and ask what your agents left behind. They can look, not change anything."
+                )
+            );
+            println!("  {}", dim(color, REMOVE_HINT));
+        }
+        Mode::Remove => println!(
+            "\n  {}",
+            dim(color, "cohors connect puts it back whenever you like.")
+        ),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -398,7 +809,7 @@ mod tests {
         Machine {
             home: dir.to_path_buf(),
             path: bin.into_os_string(),
-            claude: None,
+            claude: Claude::NotInstalled,
         }
     }
 
@@ -407,11 +818,23 @@ mod tests {
         std::fs::write(bin, "").unwrap();
     }
 
+    fn ready(list: &[Entry]) -> Vec<&Agent> {
+        list.iter()
+            .filter_map(|e| match &e.state {
+                State::Ready(a) => Some(a),
+                State::Unavailable(_) => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn each_installed_agent_is_offered_with_its_own_command_and_full_path() {
         let tmp = tempfile::tempdir().unwrap();
         let mut m = machine(tmp.path());
-        m.claude = Some("claude".into());
+        m.claude = Claude::Installed {
+            program: "claude".into(),
+            connected: Some(false),
+        };
         for p in ["codex", "gemini", "code"] {
             install(&m, p);
         }
@@ -427,8 +850,10 @@ mod tests {
             line(0),
             "claude mcp add --scope user cohors -- /opt/bin/cohors mcp"
         );
-        assert!(line(1).ends_with("codex mcp add cohors -- /opt/bin/cohors mcp"));
-        assert!(line(2).ends_with("gemini mcp add -s user cohors /opt/bin/cohors mcp"));
+        // The program by its own name: where it was found is not what a
+        // person types.
+        assert!(line(1).starts_with("codex mcp add cohors -- /opt/bin/cohors mcp"));
+        assert!(line(2).starts_with("gemini mcp add -s user cohors /opt/bin/cohors mcp"));
         let How::Command { args, .. } = &found[3].how else {
             panic!("VS Code runs a command")
         };
@@ -446,8 +871,58 @@ mod tests {
         );
     }
 
+    /// Every agent cohors knows is on the list, installed or not, so the list
+    /// reads the same everywhere; one that is not installed says so and cannot
+    /// be ticked.
     #[test]
-    fn an_agent_that_already_has_cohors_is_not_offered() {
+    fn every_agent_is_listed_and_one_that_is_not_installed_says_so_and_is_locked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = machine(tmp.path());
+        install(&m, "codex");
+        let list = entries(&m, Path::new("/c"), Mode::Add);
+        let names: Vec<&str> = list.iter().map(|e| e.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Claude Code",
+                "Codex",
+                "Gemini CLI",
+                "VS Code",
+                "Cursor",
+                "Windsurf"
+            ]
+        );
+        assert_eq!(ready(&list).len(), 1);
+        let rows = rows(&list, tmp.path());
+        for (row, entry) in rows.iter().zip(&list) {
+            match entry.name {
+                "Codex" => assert!(!row.locked && row.note.starts_with("codex mcp"), "{row:?}"),
+                _ => assert!(row.locked && row.note == "not installed", "{row:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_ticked_to_start_with() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = machine(tmp.path());
+        m.claude = Claude::Installed {
+            program: "claude".into(),
+            connected: Some(false),
+        };
+        install(&m, "codex");
+        std::fs::create_dir_all(tmp.path().join(".cursor")).unwrap();
+        let list = entries(&m, Path::new("/c"), Mode::Add);
+        assert_eq!(ready(&list).len(), 3);
+        let picker = pick::Picker::new(rows(&list, tmp.path()));
+        assert!(
+            picker.chosen().is_empty(),
+            "no agent is ticked until the person ticks it"
+        );
+    }
+
+    #[test]
+    fn an_agent_that_already_has_cohors_is_not_offered_and_says_so() {
         let tmp = tempfile::tempdir().unwrap();
         let m = machine(tmp.path());
         install(&m, "codex");
@@ -464,6 +939,31 @@ mod tests {
         )
         .unwrap();
         assert!(agents(&m, Path::new("/c")).is_empty());
+        let list = entries(&m, Path::new("/c"), Mode::Add);
+        let why = |name: &str| match &list.iter().find(|e| e.name == name).unwrap().state {
+            State::Unavailable(why) => *why,
+            State::Ready(_) => "ready",
+        };
+        assert_eq!(why("Codex"), "already connected");
+        assert_eq!(why("Cursor"), "already connected");
+        assert_eq!(why("Windsurf"), "not installed");
+    }
+
+    #[test]
+    fn claude_whose_settings_could_not_be_read_is_not_assumed_either_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = machine(tmp.path());
+        m.claude = Claude::Installed {
+            program: "claude".into(),
+            connected: None,
+        };
+        for mode in [Mode::Add, Mode::Remove] {
+            let list = entries(&m, Path::new("/c"), mode);
+            assert_eq!(
+                list[0].state,
+                State::Unavailable("its settings could not be read")
+            );
+        }
     }
 
     #[test]
@@ -495,8 +995,12 @@ mod tests {
         let agent = Agent {
             name: "Cursor",
             how: How::File(file.clone()),
+            removes: false,
         };
-        assert_eq!(connect(&agent, Path::new("/c")), Ok("added".into()));
+        assert_eq!(
+            apply(&agent, Path::new("/c"), tmp.path()),
+            Ok("added".into())
+        );
         assert!(
             std::fs::read_to_string(&file)
                 .unwrap()
@@ -506,5 +1010,230 @@ mod tests {
             std::fs::read_to_string(tmp.path().join("mcp.json.bak")).unwrap(),
             r#"{"mcpServers":{}}"#
         );
+    }
+
+    // ── taking cohors out again ──────────────────────────────────────────────
+
+    #[test]
+    fn a_settings_file_loses_only_the_cohors_entry() {
+        let text = r#"{"theme":"dark","mcpServers":{"other":{"command":"x"},"cohors":{"command":"/c","args":["mcp"]}}}"#;
+        let removed = remove_server(text).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&removed).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert!(v["mcpServers"].get("cohors").is_none());
+        // VS Code keeps its servers under `servers`.
+        let vs = remove_server(r#"{"servers":{"cohors":{},"keep":{}},"inputs":[]}"#)
+            .unwrap()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&vs).unwrap();
+        assert!(v["servers"].get("cohors").is_none() && v["servers"].get("keep").is_some());
+        assert_eq!(v["inputs"], serde_json::json!([]));
+        // Nothing to remove is not an error and writes nothing.
+        assert_eq!(remove_server(r#"{"mcpServers":{"other":{}}}"#), Ok(None));
+        assert_eq!(remove_server("{}"), Ok(None));
+        // A file that is not a JSON object is left alone.
+        assert!(remove_server("{ nope").is_err());
+        assert!(remove_server("[1]").is_err());
+    }
+
+    #[test]
+    fn removing_from_a_file_agent_keeps_a_backup_and_leaves_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("mcp.json");
+        let old = r#"{"mcpServers":{"cohors":{"command":"/c"},"other":{"command":"x"}}}"#;
+        std::fs::write(&file, old).unwrap();
+        let agent = Agent {
+            name: "Cursor",
+            how: How::File(file.clone()),
+            removes: true,
+        };
+        assert_eq!(
+            apply(&agent, Path::new("/c"), tmp.path()),
+            Ok("removed".into())
+        );
+        let now: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(now["mcpServers"].get("cohors").is_none());
+        assert_eq!(now["mcpServers"]["other"]["command"], "x");
+        // The old file is kept, as `add_server` keeps it.
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("mcp.json.bak")).unwrap(),
+            old
+        );
+        // Again: it is not there, nothing is written, and the backup is not
+        // replaced by the already-clean file.
+        assert_eq!(
+            apply(&agent, Path::new("/c"), tmp.path()),
+            Ok("was not in it".into())
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("mcp.json.bak")).unwrap(),
+            old
+        );
+    }
+
+    #[test]
+    fn the_remove_list_is_the_agents_that_have_cohors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = machine(tmp.path());
+        m.claude = Claude::Installed {
+            program: "/home/me/.claude/local/claude".into(),
+            connected: Some(true),
+        };
+        install(&m, "codex");
+        std::fs::create_dir_all(tmp.path().join(".cursor")).unwrap();
+        std::fs::write(
+            tmp.path().join(".cursor/mcp.json"),
+            r#"{"mcpServers":{"cohors":{}}}"#,
+        )
+        .unwrap();
+        let list = entries(&m, Path::new("/c"), Mode::Remove);
+        let who: Vec<&str> = ready(&list).iter().map(|a| a.name).collect();
+        assert_eq!(who, ["Claude Code", "Cursor"]);
+        let claude = ready(&list)[0];
+        assert!(claude.removes);
+        // Its own command, named plainly: never the folder it was found in.
+        assert_eq!(claude.note(tmp.path()), "claude mcp remove");
+        assert_eq!(
+            by_hand(claude, Path::new("/c")),
+            "claude mcp remove --scope user cohors"
+        );
+        let cursor = ready(&list)[1];
+        assert_eq!(cursor.note(tmp.path()), "removes from ~/.cursor/mcp.json");
+        // Codex is installed but has none of cohors in it.
+        assert!(matches!(
+            list[1].state,
+            State::Unavailable("cohors is not in it")
+        ));
+        // Nothing is pre-ticked here either.
+        assert!(
+            pick::Picker::new(rows(&list, tmp.path()))
+                .chosen()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_offer_says_how_to_undo_it() {
+        assert!(REMOVE_HINT.contains("cohors connect --remove"));
+    }
+
+    // ── errors never name an internal path ───────────────────────────────────
+
+    #[test]
+    fn an_error_names_the_program_not_the_folder_an_installer_put_it_in() {
+        let home = Path::new("/Users/ada");
+        let program = "/Users/ada/.claude/shims/claude";
+        let said = plain_error(
+            "/Users/ada/.claude/shims/claude: line 3: exec: /Users/ada/.claude/local/node_modules/.bin/claude: not found (see /Users/ada/notes)",
+            program,
+            home,
+        );
+        assert!(!said.contains("shims"), "{said}");
+        assert!(!said.contains(".claude"), "{said}");
+        assert_eq!(
+            said,
+            "claude: line 3: exec: claude: not found (see ~/notes)"
+        );
+        // A plain message is left as it was.
+        assert_eq!(
+            plain_error("unknown option --scope", "claude", home),
+            "unknown option --scope"
+        );
+    }
+
+    #[test]
+    fn a_program_that_will_not_start_is_reported_without_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = tmp.path().join(".claude/shims/claude");
+        let agent = Agent {
+            name: "Claude Code",
+            how: How::Command {
+                program: program.display().to_string(),
+                args: strings(&["mcp", "add"]),
+            },
+            removes: false,
+        };
+        let why = apply(&agent, Path::new("/c"), tmp.path()).unwrap_err();
+        assert!(!why.contains("shims"), "{why}");
+        assert!(!why.contains(&tmp.path().display().to_string()), "{why}");
+        assert!(why.contains("claude"), "{why}");
+        // And the hand-written line names the program, not where it hides.
+        assert!(by_hand(&agent, Path::new("/c")).starts_with("claude mcp add"));
+    }
+
+    /// A tips environment over a temporary folder: no agent installed, and
+    /// `cohors` as the program to register (or none).
+    fn tip_env(dir: &Path, cohors: Option<&str>) -> TipEnv {
+        TipEnv {
+            home: dir.to_path_buf(),
+            path: std::ffi::OsString::new(),
+            cache_dir: Some(dir.join("cache")),
+            claude_dir: dir.join(".claude"),
+            claude_json: dir.join(".claude.json"),
+            app_dirs: Vec::new(),
+            cohors: cohors.map(PathBuf::from),
+        }
+    }
+
+    /// `COHORS_NO_TIPS` silences what is offered unasked, but not a command the
+    /// person typed: `cohors connect --remove` has to work for someone who
+    /// turned the tips off.
+    #[test]
+    fn the_tips_switch_silences_the_first_run_offer_and_not_the_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let read = || Some(tip_env(tmp.path(), Some("/opt/bin/cohors")));
+        // Tips off: the unasked offer reads nothing, the asked-for command does.
+        assert!(read_env(When::Once, true, read).is_none());
+        assert!(read_env(When::Always, true, read).is_some());
+        // Tips on: both read the machine.
+        assert!(read_env(When::Once, false, read).is_some());
+        assert!(read_env(When::Always, false, read).is_some());
+        // And when the switch says no, the machine is not even looked at.
+        let never = || -> Option<TipEnv> { panic!("the tips are off: nothing is read") };
+        assert!(read_env(When::Once, true, never).is_none());
+    }
+
+    /// With `COHORS_NO_TIPS` set and nothing to read, `cohors connect` and
+    /// `cohors connect --remove` end with a reason, not with no output.
+    #[test]
+    fn a_command_that_cannot_start_says_why_and_the_first_run_offer_stays_quiet() {
+        for mode in [Mode::Add, Mode::Remove] {
+            // No home folder: tips off, or not.
+            let env = read_env(When::Always, true, || None);
+            let why = setup(mode, env).err().expect("no home folder, no setup");
+            assert!(why.contains("home folder"), "{why}");
+            assert_eq!(why_not(When::Always, why.clone()), Err(why.clone()));
+            assert_eq!(why_not(When::Once, why), Ok(()));
+        }
+
+        // Tips off and no way to tell where cohors itself is: putting cohors in
+        // has nothing to register, and says so.
+        let tmp = tempfile::tempdir().unwrap();
+        let env = read_env(When::Always, true, || Some(tip_env(tmp.path(), None)));
+        let why = setup(Mode::Add, env).err().expect("nothing to register");
+        assert!(why.contains("its own program"), "{why}");
+        assert_eq!(why_not(When::Always, why.clone()), Err(why.clone()));
+        assert_eq!(why_not(When::Once, why), Ok(()));
+    }
+
+    /// Taking cohors out needs no path to cohors, so it still works without one;
+    /// putting it in works with one.
+    #[test]
+    fn removing_needs_no_program_path_and_adding_needs_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let removing = setup(Mode::Remove, Some(tip_env(tmp.path(), None))).unwrap();
+        assert_eq!(removing.cohors, PathBuf::new());
+        assert_eq!(removing.machine.home, tmp.path());
+
+        let adding = setup(
+            Mode::Add,
+            Some(tip_env(tmp.path(), Some("/opt/bin/cohors"))),
+        )
+        .unwrap();
+        assert_eq!(adding.cohors, Path::new("/opt/bin/cohors"));
+        // The marker that keeps the first-run offer from asking twice.
+        assert_eq!(adding.marker, Some(tmp.path().join("cache").join(ASKED)));
     }
 }

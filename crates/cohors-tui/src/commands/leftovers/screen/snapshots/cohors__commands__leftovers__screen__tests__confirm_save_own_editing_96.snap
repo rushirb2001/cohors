@@ -1,0 +1,28 @@
+---
+source: crates/cohors-tui/src/commands/leftovers/screen/tests.rs
+expression: "plain(&s, 96)"
+---
+╭─ cohors ─────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                              │
+│   ▤ Confirm                                                            web-app/cart-drawer   │
+│   Save: commit and push                                                                      │
+│   Claude · web-app/cart-drawer · 4 uncommitted files, 2 commits not pushed                   │
+│   It changes the repository, talks to the remote.                                            │
+│                                                                                              │
+│   Commit message  typing: enter when done                                                    │
+│     1  feat(cart): build the cart drawer  drafted from the work                              │
+│     2  wip: work left by Claude on worktree-cart-drawer  safe placeholder                    │
+│   ▸ 3  fix▏                                                                                  │
+│                                                                                              │
+│   What happens, in order                                                                     │
+│   1 commit          4 uncommitted files in worktree cart-drawer, on worktree-cart-drawer     │
+│   2 push            2 commits on worktree-cart-drawer to its remote (a new branch is         │
+│                     published, nothing is forced)                                            │
+│                                                                                              │
+│   ↓ 3 more below                                                                             │
+│                                                                                              │
+│                                                                          ╭───────────────╮   │
+│                                                                          │ ⏎ enter  done │   │
+│                                                                          ╰───────────────╯   │
+│                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯

@@ -78,6 +78,10 @@ pub(crate) struct Wants {
     pub tasks: u16,
     pub commits: u16,
     pub repos: u16,
+    /// Whether the tasks card is drawn at all: false until a repository has a
+    /// launchpad file, when there is nothing for it to say. The commits card
+    /// then has its row to itself.
+    pub launchpad: bool,
 }
 
 /// The decided layout of the overview. A height of zero means the card is
@@ -162,7 +166,7 @@ pub(crate) fn plan_overview(width: u16, height: u16, wants: &Wants, focus: Card)
     // between the bands of cards. That is worth its rows only when every
     // card still gets all it asked for and the table keeps a useful number;
     // otherwise the cards sit edge to edge, as they do on a small screen.
-    let band_count: u16 = if stacked { 5 } else { 4 };
+    let band_count: u16 = if stacked && wants.launchpad { 5 } else { 4 };
     let gaps = 2 + (band_count - 1);
     let airy = plan_bands(wants, stacked, available.saturating_sub(gaps), focus);
     let roomy = available > gaps
@@ -202,7 +206,10 @@ fn plan_bands(wants: &Wants, stacked: bool, available: u16, focus: Card) -> Vec<
         Band::new(&[Card::DoNext], wants.next),
         Band::new(&[Card::AtRisk], wants.risk),
     ];
-    if stacked {
+    if !wants.launchpad {
+        // No tasks card: commits on a row of its own, whatever the width.
+        bands.push(Band::new(&[Card::Commits], wants.commits));
+    } else if stacked {
         bands.push(Band::new(&[Card::Tasks], wants.tasks));
         bands.push(Band::new(&[Card::Commits], wants.commits));
     } else {
@@ -353,6 +360,7 @@ mod tests {
         tasks: 9,
         commits: 10,
         repos: 31,
+        launchpad: true,
     };
 
     fn plan(width: u16, height: u16) -> OverviewPlan {
@@ -361,7 +369,7 @@ mod tests {
 
     /// Rows the plan uses, key bar included. Must never exceed the screen.
     fn used(p: &OverviewPlan) -> u16 {
-        let (middle, bands) = if p.stacked {
+        let (middle, bands) = if p.stacked && p.tasks > 0 {
             (p.tasks + p.commits, 5)
         } else {
             (p.tasks.max(p.commits), 4)
@@ -468,10 +476,47 @@ mod tests {
             tasks: 0,
             commits: 0,
             repos: 0,
+            launchpad: true,
         };
         let p = plan_overview(119, 53, &nothing, Card::DoNext);
         assert!(p.next >= CARD_MIN && p.risk >= CARD_MIN && p.repos >= TABLE_MIN);
         assert_eq!(used(&p), 53);
+    }
+
+    /// Until a repository has a launchpad file the tasks card is not drawn,
+    /// and the commits card has its row to itself, at any width: the dashboard
+    /// is less dense, never more.
+    #[test]
+    fn without_a_launchpad_there_is_no_tasks_card_and_commits_has_the_row() {
+        let without = Wants {
+            launchpad: false,
+            ..WANTS
+        };
+        for (width, height) in [(119, 53), (119, 46), (80, 24), (75, 60), (60, 14)] {
+            let with = plan_overview(width, height, &WANTS, Card::DoNext);
+            let p = plan_overview(width, height, &without, Card::DoNext);
+            assert_eq!(p.tasks, 0, "{width}x{height}: {p:?}");
+            assert!(p.commits > 0 || p.commits == with.commits, "{p:?}");
+            assert!(used(&p) <= height, "{width}x{height}: {p:?}");
+            // Whatever the tasks card took is shared by the cards that stay.
+            assert!(
+                p.next + p.risk + p.commits + p.repos >= with.next + with.risk + with.repos,
+                "{width}x{height}"
+            );
+        }
+        // At the designed size every card that stays gets what it asked for.
+        let p = plan_overview(119, 53, &without, Card::DoNext);
+        assert_eq!((p.next, p.risk, p.commits), (7, 9, 10));
+        // Never any overflow at any size or focus.
+        for width in MIN_WIDTH..=200 {
+            for height in MIN_HEIGHT..=80 {
+                for focus in Card::ALL {
+                    let p = plan_overview(width, height, &without, focus);
+                    assert!(used(&p) <= height, "{width}x{height} {focus:?}: {p:?}");
+                    assert_eq!(p.tasks, 0);
+                }
+            }
+        }
     }
 
     #[test]

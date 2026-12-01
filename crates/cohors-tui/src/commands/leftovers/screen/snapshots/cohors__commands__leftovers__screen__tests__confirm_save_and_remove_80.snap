@@ -7,22 +7,22 @@ expression: "plain(&s, 80)"
 │   ▤ Confirm                                                          api/a   │
 │   Save and remove the worktree                                               │
 │   Claude · api/a · 3 uncommitted files                                       │
-│   Commit message  wip: save work left in a                                   │
+│   It changes the repository, talks to the remote, deletes a folder.          │
+│                                                                              │
+│   Commit message  up/down or 1-3 choose, e edits the highlighted one         │
+│   ▸ 1  feat(cart): update 2 files  drafted from the work                     │
+│     2  wip: work left by Claude on a  safe placeholder                       │
+│     3  Write my own…                                                         │
 │                                                                              │
 │   What happens, in order                                                     │
 │   1 commit          3 uncommitted files in worktree a, on a                  │
 │   2 push            the commits on a to its remote (a new branch is          │
 │                     published, nothing is forced)                            │
-│   3 remove_worktree the folder /home/me/code/api/.claude/worktrees/a (git    │
-│                     worktree remove; its branch stays; ignored build         │
-│                     folders go with it, and it is refused while it holds     │
-│                     other ignored files such as .env)                        │
-│   It changes the repository, talks to the remote, deletes a folder.          │
 │                                                                              │
-│   ↓ 4 more below                                                             │
+│   ↓ 8 more below                                                             │
 │                                                                              │
-│                                ╭────────────────╮ ╭────────────╮ ╭───────╮   │
-│                                │ y  yes, run it │ │ m  message │ │ n  no │   │
-│                                ╰────────────────╯ ╰────────────╯ ╰───────╯   │
+│                           ╭────────────────╮ ╭─────────────────╮ ╭───────╮   │
+│                           │ y  yes, run it │ │ e  edit message │ │ n  no │   │
+│                           ╰────────────────╯ ╰─────────────────╯ ╰───────╯   │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯

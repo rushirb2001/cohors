@@ -3,7 +3,7 @@ source: crates/cohors-tui/src/ui/tests.rs
 expression: "render_to_string(&app, 100, 28)"
 ---
  cohors  ~/projects (+1 more)   5 repositories. 3 have work at risk, 1 needs a loo…  scanned 2m ago 
- 1 not backed up  1 stashes  15 uncommitted  0 stale  0 tasks  0 commits 7d                         
+ 1 not backed up  1 stashes  15 uncommitted  0 stale  0 commits 7d                                  
 ╭─  1  ▶╔══════════════════════════════════════════════════════════════════════════════════╗───────╮
 │▸ RISK ║  payments  ·  main                                                               ║-bill… │
 │  WARN ╟─────────────────────────────────────────┬────────────────────────────────────────╢aymen… │
@@ -15,9 +15,9 @@ expression: "render_to_string(&app, 100, 28)"
 │  WARN ║                                       █ │ e5f6071    4d  chore: bump stripe sdk t║  Push │
 │  WARN ║ Checks                                █ │                                        ║  Pull │
 ╰───────║ CI passing  ·  2 open pull requests   ║ │                                        ║───────╯
-╭─  3  ✓║                                       ║ │                                        ║───────╮
-│ No lau║ Changes (3)                           ║ │                                        ║       │
-│ here o║  M src/charge.rs                      ║ │                                        ║       │
+╭─  4  ●║                                       ║ │                                        ║───────╮
+│ No com║ Changes (3)                           ║ │                                        ║       │
+│       ║  M src/charge.rs                      ║ │                                        ║       │
 ╰───────║  M src/refund.rs                      ║ │                                        ║───────╯
 ╭─  5  ▤║ ?? notes.md                           ║ │                                        ║───────╮
 │       ║                                       ║ │                                        ║ommit  │
@@ -29,4 +29,4 @@ expression: "render_to_string(&app, 100, 28)"
 │       ╚══════════════════════════════════════════════════════════════════════════════════╝       │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-  1-5  card  tab  next  ↑↓  move  s  standup  t  tasks  :  command  r  rescan  ?  help  q  quit
+  1-5  card    tab  next    ↑↓  move    s  standup    :  command    r  rescan    ?  help    q  quit

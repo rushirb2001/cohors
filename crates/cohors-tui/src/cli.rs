@@ -116,6 +116,22 @@ pub enum Command {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// Connect your AI agents to cohors, or take cohors out of them again.
+    ///
+    /// Shows the agents cohors knows (Claude Code, Codex, Gemini CLI, VS Code,
+    /// Cursor, Windsurf) as a list to tick, none ticked to start with. One that
+    /// is not installed says so and cannot be ticked. With `--remove` the list
+    /// is the agents that have cohors, and what you tick has it taken out (an
+    /// agent's settings file is kept as `.bak`).
+    #[command(
+        after_help = "Examples:\n  cohors connect                    tick the agents that should be able to ask cohors\n  cohors connect --remove           take cohors out of the agents you tick"
+    )]
+    #[command(display_order = 23)]
+    Connect {
+        /// Take cohors out of the agents you tick, instead of putting it in.
+        #[arg(long)]
+        remove: bool,
+    },
     /// Choose the folders cohors watches, without editing a file.
     ///
     /// Bare, at a terminal, it shows your folders as a list to tick: the ones
