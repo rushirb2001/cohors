@@ -371,14 +371,19 @@ fn connect_has_a_remove_flag_and_changes_nothing_without_a_terminal() {
     assert!(help.contains("--remove"), "{help}");
     assert!(help.contains("not installed"), "{help}");
 
-    for args in [&["connect"][..], &["connect", "--remove"][..]] {
-        let out = cohors(cache.path())
-            .env("HOME", home.path())
-            .args(args)
-            .assert()
-            .failure();
-        let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
-        assert!(stderr.contains("needs a terminal"), "{stderr}");
+    // With the tips switched off too (`COHORS_NO_TIPS`): a typed command never
+    // ends with no output and a zero exit, whatever the switch says.
+    for tips_off in [false, true] {
+        for args in [&["connect"][..], &["connect", "--remove"][..]] {
+            let mut command = cohors(cache.path());
+            command.env("HOME", home.path()).args(args);
+            if tips_off {
+                command.env("COHORS_NO_TIPS", "1");
+            }
+            let out = command.assert().failure();
+            let stderr = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+            assert!(stderr.contains("needs a terminal"), "{stderr}");
+        }
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     assert!(!home.path().join(".cursor/mcp.json.bak").exists());

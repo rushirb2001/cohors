@@ -31,6 +31,29 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.19] — 2026-12-02
+
+### Fixed
+
+- `cohors connect` and `cohors connect --remove` never end with no output and a
+  success code any more. Turning the tips off (`COHORS_NO_TIPS`) only silences
+  the offer made on a first run; a command you typed still lists your agents and
+  works, including `--remove`. When it cannot start (no home folder, or cohors
+  cannot tell where its own program is), cannot show its list, or an agent you
+  ticked could not be changed, it says why on stderr and exits non-zero, naming
+  each agent it left unchanged. The closing hints ("start a new session...",
+  "puts it back whenever you like") appear only when something changed.
+- The commit message cohors drafts from a conversation's title is checked for a
+  pasted credential more thoroughly, and falls back to what the files say when
+  it finds one. It now catches base64 keys with a `+`, a `/` or `=` inside (a key
+  was cut into short pieces at those and passed), temporary AWS keys (`ASIA`),
+  `sk-proj-` keys, and a PEM header (`-----BEGIN ... PRIVATE KEY-----`), which is
+  judged before the leading dashes of a title are trimmed away. A key behind a
+  pasted `feat(a. b):` prefix, whose scope ends a sentence early, is judged on
+  the words that would be copied, so it is no longer used as the subject. A path
+  or an issue URL at the start of a prompt is still taken for what it is, so its
+  title is kept.
+
 ## [0.9.18] — 2026-12-01
 
 ### Fixed

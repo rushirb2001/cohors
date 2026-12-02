@@ -25,8 +25,9 @@
 //! The first-run offer is unasked, so turning the tips off (`COHORS_NO_TIPS`)
 //! silences it and it stays quiet when it cannot start. `cohors connect` is
 //! asked for, so the tips switch does not apply to it, and when it cannot start
-//! (no home folder, cohors cannot tell where its own program is) it says why
-//! and exits non-zero rather than finishing with no output.
+//! (no home folder, cohors cannot tell where its own program is), cannot show
+//! its list, or leaves a ticked agent unchanged, it says why and exits non-zero
+//! rather than finishing with no output or with a success it did not have.
 //!
 //! Nothing printed here names a program's internal path: errors say the
 //! program's own name, never the folder an installer put a shim in.
@@ -620,11 +621,45 @@ fn why_not(when: When, why: String) -> Result<(), String> {
     }
 }
 
+/// Read this machine and work out whether a run can start: `Ok(Some(setup))`
+/// when it can, `Ok(None)` when an unasked offer (`When::Once`) quietly does
+/// not, and `Err(reason)` when a command the person typed (`When::Always`)
+/// cannot, so that it never ends with no output. This is the whole of what
+/// `COHORS_NO_TIPS` (`tips_off`) decides: it silences the offer, and nothing
+/// else.
+fn begin(
+    mode: Mode,
+    when: When,
+    tips_off: bool,
+    machine: impl FnOnce() -> Option<TipEnv>,
+) -> Result<Option<Setup>, String> {
+    match setup(mode, read_env(when, tips_off, machine)) {
+        Ok(setup) => Ok(Some(setup)),
+        Err(why) => why_not(when, why).map(|()| None),
+    }
+}
+
+/// How a run ends once the agents that were ticked have been tried. Each line
+/// above already said what happened to each one; when a command the person typed
+/// (`When::Always`) left any of them unchanged it also says so as an error, so
+/// its exit code is non-zero and a script can tell. An offer made in passing
+/// (`When::Once`) never fails the command that asked.
+fn finish(when: When, failed: &[&str]) -> Result<(), String> {
+    if failed.is_empty() || when == When::Once {
+        return Ok(());
+    }
+    let names = failed.join(", ");
+    Err(format!(
+        "cohors could not change {names}. The line under each says how to do it by hand."
+    ))
+}
+
 /// Offer to connect the agents on this machine, and connect the ones the
 /// person ticks. A failure while connecting is reported in a line and never
-/// stops the command that asked. `Err` is only for a run that could not even
-/// start when it was asked for (`When::Always`): the reason, for the caller to
-/// say. The first-run offer (`When::Once`) is always `Ok`.
+/// stops the command that asked from trying the rest. `Err` is only for a run
+/// that could not even start, or left an agent unchanged, when it was asked for
+/// (`When::Always`): the reason, for the caller to say. The first-run offer
+/// (`When::Once`) is always `Ok`.
 pub fn offer(when: When, color: bool) -> Result<(), String> {
     run(Mode::Add, when, color)
 }
@@ -641,18 +676,19 @@ fn run(mode: Mode, when: When, color: bool) -> Result<(), String> {
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return Ok(());
     }
-    let env = read_env(
-        when,
-        cohors_fleet::tips::tips_off(),
-        TipEnv::of_this_machine,
-    );
-    let Setup {
+    let Some(Setup {
         machine,
         cohors,
         marker,
-    } = match setup(mode, env) {
-        Ok(setup) => setup,
-        Err(why) => return why_not(when, why),
+    }) = begin(
+        mode,
+        when,
+        cohors_fleet::tips::tips_off(),
+        TipEnv::of_this_machine,
+    )?
+    else {
+        // An unasked offer that cannot start says nothing.
+        return Ok(());
     };
     if mode == Mode::Add && when == When::Once && marker.as_ref().is_some_and(|m| m.exists()) {
         return Ok(());
@@ -741,8 +777,16 @@ fn run(mode: Mode, when: When, color: bool) -> Result<(), String> {
             return Ok(());
         }
         Err(e) => {
-            println!("\n  Could not show the list of agents: {e}");
-            return Ok(());
+            // Asked for by name, a list that cannot be shown is an error with
+            // an exit code; an offer made in passing only mentions it.
+            let why = format!("could not show the list of agents: {e}");
+            return match when {
+                When::Always => Err(format!("cohors {why}")),
+                When::Once => {
+                    println!("\n  Cohors {why}.");
+                    Ok(())
+                }
+            };
         }
     };
 
@@ -757,6 +801,8 @@ fn run(mode: Mode, when: When, color: bool) -> Result<(), String> {
             color
         )
     );
+    // The agents that were ticked and could not be changed.
+    let mut failed: Vec<&str> = Vec::new();
     for entry in listed.iter().filter(|e| chosen.iter().any(|c| c == e.name)) {
         let State::Ready(agent) = &entry.state else {
             continue;
@@ -768,6 +814,7 @@ fn run(mode: Mode, when: When, color: bool) -> Result<(), String> {
                 agent.name
             ),
             Err(why) => {
+                failed.push(agent.name);
                 println!(
                     "  {} {}: {why}",
                     sgr(color, "38;2;214;96;84", "\u{2717}"),
@@ -780,8 +827,11 @@ fn run(mode: Mode, when: When, color: bool) -> Result<(), String> {
             }
         }
     }
+    // The closing hints say what to do next, which only makes sense when
+    // something changed: each agent that failed has already said so.
+    let changed = chosen.len() > failed.len();
     match mode {
-        Mode::Add => {
+        Mode::Add if changed => {
             println!(
                 "\n  {}",
                 dim(
@@ -791,12 +841,13 @@ fn run(mode: Mode, when: When, color: bool) -> Result<(), String> {
             );
             println!("  {}", dim(color, REMOVE_HINT));
         }
-        Mode::Remove => println!(
+        Mode::Remove if changed => println!(
             "\n  {}",
             dim(color, "cohors connect puts it back whenever you like.")
         ),
+        _ => {}
     }
-    Ok(())
+    finish(when, &failed)
 }
 
 #[cfg(test)]
@@ -1216,6 +1267,72 @@ mod tests {
         assert!(why.contains("its own program"), "{why}");
         assert_eq!(why_not(When::Always, why.clone()), Err(why.clone()));
         assert_eq!(why_not(When::Once, why), Ok(()));
+    }
+
+    /// The whole of what a run decides before it lists anything, with
+    /// `COHORS_NO_TIPS` set: a command that was typed starts, or says why not,
+    /// in both directions; the unasked offer is quiet.
+    #[test]
+    fn with_the_tips_off_a_typed_command_starts_or_explains_and_the_offer_is_quiet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let never = || -> Option<TipEnv> { panic!("the tips are off: nothing is read") };
+        let no_program = || Some(tip_env(tmp.path(), None));
+        let with_program = || Some(tip_env(tmp.path(), Some("/opt/bin/cohors")));
+
+        for mode in [Mode::Add, Mode::Remove] {
+            // Nothing to read: both directions explain, in words about the
+            // home folder, and neither is silent.
+            let why = begin(mode, When::Always, true, || None)
+                .err()
+                .expect("no home folder, no run");
+            assert!(why.contains("home folder"), "{why}");
+            // The offer made in passing says nothing, whatever the reason; with
+            // the tips off it does not even look.
+            assert!(begin(mode, When::Once, true, never).unwrap().is_none());
+            assert!(begin(mode, When::Once, false, || None).unwrap().is_none());
+            // With a program to register, a typed command starts, tips off or on.
+            assert!(
+                begin(mode, When::Always, true, with_program)
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                begin(mode, When::Always, false, with_program)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+
+        // Putting cohors in has nothing to register without its program, and
+        // says so; taking it out needs none and starts.
+        let why = begin(Mode::Add, When::Always, true, no_program)
+            .err()
+            .expect("nothing to register");
+        assert!(why.contains("its own program"), "{why}");
+        assert!(
+            begin(Mode::Remove, When::Always, true, no_program)
+                .unwrap()
+                .is_some()
+        );
+        // And the unasked offer in that state is quiet.
+        assert!(
+            begin(Mode::Add, When::Once, false, no_program)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A ticked agent that could not be changed fails a command that was typed,
+    /// naming each, so the exit code can tell; an offer made in passing never
+    /// fails the command that asked.
+    #[test]
+    fn an_agent_left_unchanged_fails_the_typed_command_and_not_the_offer() {
+        assert_eq!(finish(When::Always, &[]), Ok(()));
+        assert_eq!(finish(When::Once, &[]), Ok(()));
+        let why = finish(When::Always, &["Cursor", "Codex"]).unwrap_err();
+        assert!(why.contains("Cursor, Codex"), "{why}");
+        assert!(why.contains("by hand"), "{why}");
+        assert_eq!(finish(When::Once, &["Cursor"]), Ok(()));
     }
 
     /// Taking cohors out needs no path to cohors, so it still works without one;

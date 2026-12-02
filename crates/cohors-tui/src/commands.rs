@@ -182,9 +182,10 @@ pub fn connect_agents(remove: bool) -> Result<()> {
         connect::offer(connect::When::Always, color)
     };
     // A command that was asked for never ends with no output: when it could
-    // not start, the reason goes to stderr and the exit code says it failed.
+    // not start, or left an agent unchanged, the reason (a sentence of its own,
+    // which already names cohors) goes to stderr and the exit code says it failed.
     if let Err(why) = started {
-        eprintln!("cohors: {why}");
+        eprintln!("{why}");
         return Err(ExitCode(1).into());
     }
     Ok(())

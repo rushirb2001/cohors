@@ -149,9 +149,10 @@ pub fn is_sensitive_path(path: &str) -> bool {
 /// (`sk_live_`, `sk_test_`, and the `rk_` and `pk_` forms) or webhook secret
 /// (`whsec_`), a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 /// `github_pat_`), a GitLab token (`glpat-`), a Slack token (`xox`), an AWS
-/// access key id (`AKIA`), a Google API key (`AIza`), a Supabase token
-/// (`sbp_`), a Shopify token (`shpat_`, `shpca_`, `shppa_`), a DigitalOcean
-/// token (`dop_v1_`) and a JSON Web Token (`eyJ`, the base64 of `{"`).
+/// access key id (`AKIA`, or `ASIA` for a temporary one), a Google API key
+/// (`AIza`), a Supabase token (`sbp_`), a Shopify token (`shpat_`, `shpca_`,
+/// `shppa_`), a DigitalOcean token (`dop_v1_`) and a JSON Web Token (`eyJ`, the
+/// base64 of `{"`).
 /// Matched case-sensitively, as the vendors issue them.
 const SECRET_PREFIXES: &[&str] = &[
     "sk-",
@@ -171,6 +172,7 @@ const SECRET_PREFIXES: &[&str] = &[
     "glpat-",
     "xox",
     "AKIA",
+    "ASIA",
     "AIza",
     "sbp_",
     "shpat_",
@@ -179,6 +181,13 @@ const SECRET_PREFIXES: &[&str] = &[
     "dop_v1_",
     "eyJ",
 ];
+
+/// Text that gives a credential away wherever it stands, even as a word of its
+/// own: the header of a PEM block (`-----BEGIN RSA PRIVATE KEY-----`,
+/// `-----BEGIN OPENSSH PRIVATE KEY-----`, `-----BEGIN PGP PRIVATE KEY BLOCK-----`).
+/// A certificate has the same header and is not secret; a false alarm costs only
+/// a title that is not used.
+const SECRET_MARKERS: &[&str] = &["-----BEGIN"];
 
 /// Prefixes that are also the start of ordinary snake_case names (`re_export`,
 /// `sk_buff`, `npm_package_version`), so the prefix alone proves nothing: Stripe
@@ -199,11 +208,25 @@ const MIN_WEAK_TAIL: usize = 16;
 /// and digits is taken for a credential even without a known prefix.
 const MIN_MIXED_SECRET: usize = 24;
 
-/// When the token has `-` or `_` inside, words joined that way (a branch name,
-/// `Release-Notes-2024-Draft-Version`) can mix capitals, lower case and digits
-/// too, so it needs this many letters and digits (or a digit in every
+/// When the token has a separator inside, words joined that way (a branch name,
+/// `Release-Notes-2024-Draft-Version`, a path) can mix capitals, lower case and
+/// digits too, so it needs this many letters and digits (or a digit in every
 /// piece, which words rarely have) to count.
 const MIN_SEPARATED_SECRET: usize = 32;
+
+/// What can sit inside a token without being a letter or a digit. `-` and `_`
+/// are base64url's and a snake_case name's; `+` and `/` are base64's (and a
+/// path's, and a URL-encoded space's).
+const SEPARATORS: [char; 4] = ['-', '_', '+', '/'];
+
+/// A run with a `+` or `/` inside is a path, a URL or words joined by plus signs
+/// (not a key) when at least this many of its pieces between separators are
+/// [plain words](is_plain_word) and the words make up most of the run. Random
+/// base64 almost never has even one such piece.
+const MIN_PATH_WORDS: usize = 3;
+
+/// A piece shorter than this is never counted as a word (`a/b`, `V2`, `x+y`).
+const MIN_WORD: usize = 3;
 
 /// Whether a piece of free text (a conversation title, a prompt) contains
 /// something that looks like a credential, so it is kept out of anything that
@@ -212,12 +235,63 @@ const MIN_SEPARATED_SECRET: usize = 32;
 /// (a false alarm only costs a title that is not used, a miss leaks a key into
 /// a commit message).
 ///
-/// Text is cut into tokens at everything that is not a letter, a digit, `-` or
-/// `_`, so `KEY=sk-ant-...` and `"ghp_..."` are found inside quotes and
-/// assignments, and a path or a sentence is looked at word by word.
+/// The text is judged twice. First it is cut into tokens at everything that is
+/// not a letter, a digit, `-` or `_`, so `KEY=sk-ant-...` and `"ghp_..."` are
+/// found inside quotes and assignments, and a path or a sentence is looked at
+/// word by word. Then it is cut into runs of what base64 is made of (letters,
+/// digits and `+/=_-`), because a base64 secret with a `+` or a `/` inside would
+/// otherwise be cut into pieces too short to be judged. A run is split at `=`
+/// (an assignment, or base64's padding) and each piece is judged whole, unless it
+/// [reads as words](reads_as_words): a path or a URL has the same `/` and long
+/// run of letters and digits, and is the commonest thing to open a prompt with.
 pub fn contains_secret(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    if SECRET_MARKERS.iter().any(|marker| text.contains(marker)) {
+        return true;
+    }
+    if text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .any(looks_like_secret)
+    {
+        return true;
+    }
+    // Pieces with no `+` or `/` are tokens of the pass above, already judged.
+    // A path or URL piece is left out here, which loses nothing: the pass above
+    // already judged each part of it alone, and would flag a long random part.
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '=' || SEPARATORS.contains(&c)))
+        .flat_map(|run| run.split('='))
+        .filter(|piece| piece.contains(['+', '/']) && !reads_as_words(piece))
+        .any(is_mixed_secret)
+}
+
+/// Whether a run is a path, a URL or words joined by `+` rather than base64:
+/// `/Users/jamie/Code/api2/Sources/App/Login`, `com/Org/Repo2/issues/123`.
+/// Three or more of its pieces (cut at every separator) are plain words, and
+/// the words are more than half of its letters and digits. The second test
+/// keeps a key that happens to hold a few word-shaped pieces from passing, as
+/// a key is mostly something else.
+fn reads_as_words(run: &str) -> bool {
+    let (mut words, mut word_chars) = (0, 0);
+    for piece in run.split(SEPARATORS).filter(|piece| is_plain_word(piece)) {
+        words += 1;
+        word_chars += piece.len();
+    }
+    let all_chars = run.chars().filter(char::is_ascii_alphanumeric).count();
+    words >= MIN_PATH_WORDS && word_chars * 2 > all_chars
+}
+
+/// A piece of ordinary text: at least [`MIN_WORD`] ASCII letters and nothing
+/// else, in one of the three shapes a word is written in (`src`, `Users`, `API`).
+/// A piece that mixes capitals inside (`wJalrXUtnFEMI`, `PaymentGateway`) or
+/// holds a digit (`K7MDENG`, `api2`) is not one: it is not counted either way,
+/// so a path of such folders is judged as a whole, as before.
+fn is_plain_word(piece: &str) -> bool {
+    let lower = |text: &str| text.chars().all(|c| c.is_ascii_lowercase());
+    piece.len() >= MIN_WORD
+        && piece.chars().all(|c| c.is_ascii_alphabetic())
+        && (lower(piece)
+            || piece.chars().all(|c| c.is_ascii_uppercase())
+            || (piece.starts_with(|c: char| c.is_ascii_uppercase())
+                && piece.get(1..).is_some_and(lower)))
 }
 
 /// One token of [`contains_secret`]: a known prefix with enough after it, or a
@@ -245,10 +319,11 @@ fn looks_like_secret(token: &str) -> bool {
 /// prefix: a long CamelCase identifier has no digit, a long number has no
 /// letters, a random key has all three.
 ///
-/// A key can have `-` or `_` inside it (base64url, a Cloudflare token), so the
-/// separators are set aside before counting. Words joined by them
-/// (`Release-Notes-2024-Draft-Version`) also mix the three, so such a token
-/// has to be longer, or have a digit in every piece between the separators.
+/// A key can have separators inside it (`-` and `_` in base64url or a
+/// Cloudflare token, `+` and `/` in base64), so they are set aside before
+/// counting. Words joined by them (`Release-Notes-2024-Draft-Version`, a path)
+/// also mix the three, so such a token has to be longer, or have a digit in
+/// every piece between the separators.
 fn is_mixed_secret(token: &str) -> bool {
     let letters_and_digits = token.chars().filter(char::is_ascii_alphanumeric).count();
     let mixed = token.chars().any(|c| c.is_ascii_uppercase())
@@ -257,12 +332,12 @@ fn is_mixed_secret(token: &str) -> bool {
     if letters_and_digits < MIN_MIXED_SECRET || !mixed {
         return false;
     }
-    if !token.contains(['-', '_']) {
+    if !token.contains(SEPARATORS) {
         return true;
     }
     letters_and_digits >= MIN_SEPARATED_SECRET
         || token
-            .split(['-', '_'])
+            .split(SEPARATORS)
             .filter(|piece| !piece.is_empty())
             .all(|piece| piece.chars().any(|c| c.is_ascii_digit()))
 }
@@ -372,6 +447,7 @@ mod tests {
     /// not mistake the test file for a leak.
     const KNOWN_CREDENTIALS: &[&str] = &[
         "sk-ant-api03-AAAABBBBCCCC",
+        "sk-proj-AAAABBBBCCCCDDDD",
         "sk_live_51H_example_fake_key_0123",
         "sk_test_51H_example_fake_key_0123",
         "rk_live_51H_example_fake_restricted_01",
@@ -388,6 +464,7 @@ mod tests {
         "glpat-fake-gitlab-token-0123",
         "xoxb-123456789012-abcdefghijkl",
         "AKIAIOSFODNN7EXAMPLE",
+        "ASIAIOSFODNN7EXAMPLE",
         "AIzaSyFake-Google_Key_0123456789abcdefg",
         "sbp_fake_supabase_token_0123456789abcdef",
         "shpat_fake_shopify_token_0123456789abc",
@@ -430,6 +507,25 @@ mod tests {
         }
     }
 
+    /// The test above checks one example per prefix; every example here is
+    /// flagged whole, in a sentence, in quotes and after an assignment, so a key
+    /// that shares a prefix with another (`sk-ant-` and `sk-proj-`) is not left
+    /// to the first one's luck.
+    #[test]
+    fn every_listed_credential_is_flagged_wherever_it_is_said() {
+        for example in KNOWN_CREDENTIALS.iter().chain(WEAK_CREDENTIALS) {
+            for text in [
+                example.to_string(),
+                format!("use {example} to test the login flow"),
+                format!("\"{example}\" fails"),
+                format!("export TOKEN={example}"),
+                format!("{example}."),
+            ] {
+                assert!(contains_secret(&text), "{text} should be flagged");
+            }
+        }
+    }
+
     #[test]
     fn a_key_with_dashes_or_underscores_inside_is_found_without_a_known_start() {
         for text in [
@@ -440,6 +536,167 @@ mod tests {
         ] {
             assert!(contains_secret(text), "{text} should be flagged");
         }
+    }
+
+    /// A credential that is a PEM block starts with a header, however it is
+    /// said. Every marker in [`SECRET_MARKERS`] must have one here.
+    const MARKED_CREDENTIALS: &[&str] = &[
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    ];
+
+    #[test]
+    fn every_marker_has_a_credential_that_is_flagged() {
+        for marker in SECRET_MARKERS {
+            assert!(
+                MARKED_CREDENTIALS.iter().any(|c| c.contains(marker)),
+                "no example credential holds {marker}"
+            );
+        }
+        for example in MARKED_CREDENTIALS {
+            assert!(contains_secret(example), "{example} should be flagged");
+            // Said in a sentence, in quotes, flattened to one line with its
+            // body after it, or with the dashes first on a line of the title.
+            assert!(contains_secret(&format!("my key is {example} ok")));
+            assert!(contains_secret(&format!("\"{example}\"")));
+            assert!(contains_secret(&format!("{example} MIIEvQIBADANBg")));
+        }
+    }
+
+    #[test]
+    fn base64_with_plus_slash_or_equals_is_judged_as_one_run() {
+        // Cut at the `+` and `/`, every piece of these is too short to look
+        // like a key; judged whole they are 32 to 44 letters and digits.
+        let keys = [
+            // The AWS documentation's example secret access key.
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            // A made-up 32-byte key in base64, with its padding.
+            "Fake+Base64/Secret+Key0123456789ABCdef/xyz+Q==",
+            // `+` only, and `/` only.
+            "Zk3Qm9Xv1Lp7+Rt5Wb2Nc8Hd4Jf6+Gs0Yt1Ua3Vw",
+            "Zk3Qm9Xv1Lp7/Rt5Wb2Nc8Hd4Jf6/Gs0Yt1Ua3Vw",
+            // Short pieces, but a digit in every one.
+            "Ab1c+D2eF/3gH4+iJ5k/L6mN+7oP8/qR9s",
+        ];
+        for key in keys {
+            assert!(contains_secret(key), "{key} should be flagged");
+            // Inside a sentence, quotes, a JSON field and an assignment.
+            assert!(contains_secret(&format!("the secret {key} is wrong")));
+            assert!(contains_secret(&format!("\"{key}\"")));
+            assert!(contains_secret(&format!("{{\"secret\":\"{key}\"}}")));
+            assert!(contains_secret(&format!("AWS_SECRET_ACCESS_KEY={key}")));
+        }
+    }
+
+    #[test]
+    fn a_base64_key_with_padding_or_underscores_is_still_found_inside_an_assignment() {
+        for text in [
+            "API_KEY=Zk3Qm9Xv1Lp7Rt5Wb2Nc8Hd4Jf6==",
+            "token=Zk3Qm9Xv1Lp7_Rt5Wb2Nc8Hd4Jf6-Gs0Yt1Ua3Vw=",
+            "Authorization: Basic Zk3Qm9Xv1Lp7Rt5Wb2Nc8Hd4Jf6Gs0Yt1Ua3Vw==",
+        ] {
+            assert!(contains_secret(text), "{text} should be flagged");
+        }
+    }
+
+    #[test]
+    fn slashes_and_pluses_that_join_ordinary_words_are_not_taken_for_a_key() {
+        for text in [
+            "support C++/Rust interop and/or Java",
+            "rename src/Components/UserProfile2/Avatar", // a path under 32 letters
+            "Release+Notes+2024+Draft+Version+One",      // a URL-encoded space
+            "move the docs to docs/guide/getting-started/install",
+            "move 2024/12/02/release/notes",
+            "see https://github.com/rushirbhavsar/cohors/pull/123",
+            "fix the a/b test and the x+y sum",
+            "set the padding to ==",
+            "a == b || c != d",
+            "RE+ENABLE+ALL+FEATURES+V2+NOW+PLEASE",
+        ] {
+            assert!(!contains_secret(text), "{text} should be fine");
+        }
+    }
+
+    /// The commonest ways to open a prompt: an absolute path, an issue or pull
+    /// request URL, a module path. Each has a capital, a lower-case letter, a
+    /// digit and 32 or more letters and digits, which is what a base64 key has,
+    /// and none is a key. (Each was flagged once, and cost its drafted title.)
+    #[test]
+    fn a_path_or_a_url_in_a_prompt_is_not_taken_for_a_key() {
+        for text in [
+            "Fix the crash in /Users/jamie/Code/api2/Sources/App/Login.swift",
+            "Fix https://github.com/Anthropics/Claude-Code/issues/12345",
+            "Review https://github.com/microsoft/TypeScript/pull/57890/files",
+            "Migrate Services/PaymentGateway/V2/Handlers/Refund to the new client",
+            // A Windows path, and the same kinds of path on their own.
+            "Open C:/Users/jamie/Code/api2/Sources/App/Login.swift",
+            "C:/Users/Jamie/Documents/Projects/App2/Sources/Login.swift fails",
+            "/Users/jamie/Code/api2/Sources/App/Login.swift",
+            "https://github.com/Anthropics/Claude-Code/issues/12345",
+            "Fix https://github.com/Org/Repo2/issues/123",
+            // In quotes, after an assignment and with trailing punctuation.
+            "\"/Users/jamie/Code/api2/Sources/App/Login.swift\" is missing",
+            "PATH=/Users/jamie/Code/api2/Sources/App/Login.swift",
+            "see (https://github.com/Anthropics/Claude-Code/issues/12345).",
+            // Words joined by plus signs, as a URL-encoded query has them.
+            "q=Release+Notes+For+Version+2+Of+The+Main+App+Today",
+        ] {
+            assert!(!contains_secret(text), "{text} should be fine");
+        }
+    }
+
+    /// A key with a path's words around it, or a few word-shaped pieces inside
+    /// it, is still a key: the words have to be most of the run.
+    #[test]
+    fn a_key_among_the_words_of_a_path_is_still_found() {
+        for text in [
+            // Each piece of the key is too short alone; with the folders before
+            // it the run has three words, but they are a quarter of it.
+            "/Users/jamie/Code/wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "Fix /Users/jamie/Code/wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            // Three word-shaped pieces (`Fake`, `Secret`, `xyz`) and a lot more.
+            "Fake+Base64/Secret+Key0123456789ABCdef/xyz+Q==",
+        ] {
+            assert!(contains_secret(text), "{text} should be flagged");
+        }
+    }
+
+    #[test]
+    fn a_plain_word_is_letters_in_one_of_three_shapes() {
+        for word in ["src", "Users", "API", "issues", "Claude", "UTF"] {
+            assert!(is_plain_word(word), "{word} is a word");
+        }
+        for not_word in [
+            "",
+            "a",
+            "V2",
+            "to",
+            "api2",
+            "K7MDENG",
+            "wJalrXUtnFEMI",
+            "PaymentGateway",
+            "TypeScript",
+            "iPhone",
+            "user's",
+            "école",
+        ] {
+            assert!(!is_plain_word(not_word), "{not_word} is not a word");
+        }
+    }
+
+    #[test]
+    fn a_run_reads_as_words_only_when_words_are_most_of_it() {
+        // Three words and nothing else.
+        assert!(reads_as_words("com/Org/Repo2/issues/123"));
+        // Words cut at every separator, hyphens and underscores too.
+        assert!(reads_as_words("docs/getting-started/install_guide/Notes2"));
+        // Two words are not enough, however plain.
+        assert!(!reads_as_words("Users/jamie/K7MDENGbPxRfiCYEXAMPLEKEY"));
+        // Three words that are under half of the run.
+        assert!(!reads_as_words(
+            "Fake+Base64/Secret+Key0123456789ABCdef/xyz+Q"
+        ));
     }
 
     #[test]
@@ -456,6 +713,9 @@ mod tests {
             "row 550e8400-e29b-41d4-a716-446655440000 is missing",
             "reset to a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
             "fix the AIza prefix check",
+            "ASIA and Europe sales",
+            "the BEGIN block of the awk script",
+            "-- BEGIN section -- and ----- a divider",
         ] {
             assert!(!contains_secret(text), "{text} should be fine");
         }

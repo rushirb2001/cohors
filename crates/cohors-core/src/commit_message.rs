@@ -283,6 +283,15 @@ fn all_ci(paths: &[String]) -> bool {
 fn clean_title(title: &str) -> Option<String> {
     // Backticks are markup in a chat, noise in a log line.
     let flat = clean_request(title).replace('`', "");
+    // A prompt like "use key sk-... to test login" would otherwise be copied
+    // into a commit message and pushed. The caller falls back to the files. It
+    // is judged here, on what could be copied (the first sentence) and with its
+    // leading markers still on, because they are trimmed just below and
+    // "-----BEGIN ..." would lose the dashes that give it away.
+    let start = flat.find(char::is_alphanumeric).unwrap_or(flat.len());
+    if contains_secret(&flat[..start + first_sentence_end(&flat[start..])]) {
+        return None;
+    }
     // Markdown or shell leftovers at the front: `# `, `- `, quotes.
     let mut text = flat.trim_start_matches(|c: char| !c.is_alphanumeric());
     // A title that is itself a Conventional Commit: keep its words only.
@@ -300,19 +309,18 @@ fn clean_title(title: &str) -> Option<String> {
         lowered = text.to_lowercase();
     }
     // The first sentence is the work; what follows is usually the detail.
-    let end = [". ", "? ", "! "]
-        .iter()
-        .filter_map(|stop| text.find(stop))
-        .min()
-        .unwrap_or(text.len());
+    let end = first_sentence_end(text);
     let sentence = text[..end]
         .trim()
         .trim_end_matches(['.', '?', '!', ':', ';', ',', ' ']);
     if !sentence.chars().any(char::is_alphabetic) {
         return None;
     }
-    // A prompt like "use key sk-... to test login" would otherwise be copied
-    // into a commit message and pushed. The caller falls back to the files.
+    // The check at the top judged the first sentence of the raw title, which can
+    // end earlier than this one: a pasted `feat(a. b):` prefix holds any text in
+    // its parentheses, so its `. ` ends the judged part before the colon, and
+    // the key behind the colon would be copied. What is about to be copied is
+    // judged here, as it stands.
     if contains_secret(sentence) {
         return None;
     }
@@ -328,6 +336,15 @@ fn clean_title(title: &str) -> Option<String> {
         return None;
     }
     Some(lower_first(sentence))
+}
+
+/// Where the first sentence of `text` ends (its length when nothing ends it).
+fn first_sentence_end(text: &str) -> usize {
+    [". ", "? ", "! "]
+        .iter()
+        .filter_map(|stop| text.find(stop))
+        .min()
+        .unwrap_or(text.len())
 }
 
 /// `Add the toggle` becomes `add the toggle`, but `API docs`, `iOS build` and
@@ -814,6 +831,161 @@ mod tests {
         assert_eq!(
             draft(&basis(&[], Some("Fix the login loop"), &["src/login.rs"])),
             "fix: the login loop"
+        );
+    }
+
+    /// One title for each kind of credential the guard knows, each in a prompt
+    /// the way a person pastes it. Every one is dropped whole: the drafted
+    /// message falls back to what the files say, and the key never reaches it.
+    #[test]
+    fn a_title_holding_any_common_credential_falls_back_to_the_files() {
+        let keys = [
+            "sk-ant-api03-AAAABBBBCCCC",
+            "sk-proj-AAAABBBBCCCCDDDD",
+            "sk_live_51H_example_fake_key_0123",
+            "rk_live_51H_example_fake_restricted_01",
+            "ghp_fake_classic_token_0123456789abcdef",
+            "gho_fake_oauth_token_0123456789abcdef",
+            "ghs_fake_server_token_0123456789abcdef",
+            "github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwx",
+            "xoxb-123456789012-abcdefghijkl",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ASIAIOSFODNN7EXAMPLE",
+            "AIzaSyFake-Google_Key_0123456789abcdefg",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig",
+            // Base64 with a `+`, a `/` and its padding.
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "Fake+Base64/Secret+Key0123456789ABCdef/xyz+Q==",
+            // Long and random-looking, with no known start.
+            "Zk3Qm9Xv1Lp7_Rt5Wb2Nc8Hd4Jf6-Gs0Yt1Ua3Vw",
+        ];
+        let want = "chore(auth): update 2 files";
+        let paths = ["src/auth/login.rs", "src/auth/session.rs"];
+        for key in keys {
+            for title in [
+                format!("Use {key} to test the login flow"),
+                // At the front of the title, where leading marks are trimmed.
+                format!("{key} is the key"),
+                format!("\"{key}\" fails"),
+                format!("export TOKEN={key}"),
+                // Behind a pasted prefix whose scope ends a sentence early, so
+                // the raw title's first sentence stops before the key.
+                format!("feat(a. b): {key} rotate"),
+                format!("fix(a? b): {key} rotate"),
+                format!("fix(x! y): use {key}"),
+            ] {
+                let got = draft(&basis(&[], Some(&title), &paths));
+                assert_eq!(got, want, "{title:?}");
+                assert!(!contains_secret(&got), "{got:?}");
+                check(&got);
+            }
+        }
+    }
+
+    /// A pasted `type(scope):` prefix takes any text inside its parentheses, so
+    /// a scope with `. `, `? ` or `! ` in it ends the first sentence of the raw
+    /// title early, before the key that follows the colon. The words that are
+    /// copied (after the prefix) are judged too, so the key is still not used.
+    #[test]
+    fn a_key_behind_a_prefix_whose_scope_ends_a_sentence_is_not_copied() {
+        let want = "chore(auth): update 2 files";
+        let paths = ["src/auth/login.rs", "src/auth/session.rs"];
+        let key = "sk-ant-api03-AAAABBBBCCCC";
+        for title in [
+            format!("feat(a. b): {key} rotate"),
+            format!("fix(a? b): {key} rotate"),
+            format!("fix(x! y): use {key}"),
+            // A key the first pass can only see whole.
+            "fix(a. b): rotate wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+        ] {
+            let got = draft(&basis(&[], Some(&title), &paths));
+            assert_eq!(got, want, "{title:?}");
+            assert!(!got.contains("sk-ant"), "{got:?}");
+            assert!(!contains_secret(&got), "{got:?}");
+            check(&got);
+        }
+        // The same prefix with nothing secret behind it is still used.
+        assert_eq!(
+            draft(&basis(&[], Some("fix(a. b): fix the login loop"), &paths)),
+            "fix(auth): the login loop"
+        );
+    }
+
+    /// A private key pasted in a title: the header loses its dashes when the
+    /// front of a title is trimmed, so it has to be judged before that.
+    #[test]
+    fn a_title_that_starts_with_a_private_key_header_is_not_used() {
+        for title in [
+            "-----BEGIN RSA PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+            "-----BEGIN OPENSSH PRIVATE KEY----- rotate this please",
+            "Rotate the deploy key -----BEGIN PGP PRIVATE KEY BLOCK-----",
+            "# -----BEGIN PRIVATE KEY----- is in the log",
+        ] {
+            let got = draft(&basis(&[], Some(title), &["src/login.rs"]));
+            assert_eq!(got, "chore: update login.rs", "{title:?}");
+            assert!(!got.contains("BEGIN"), "{got:?}");
+        }
+        // Leading marks that are not a key still trim away as before.
+        assert_eq!(
+            draft(&basis(
+                &[],
+                Some("?! Fix the login loop"),
+                &["src/login.rs"]
+            )),
+            "fix: the login loop"
+        );
+    }
+
+    /// A key that follows leading punctuation is still judged, and a key in the
+    /// detail after the first sentence is left out of the subject anyway.
+    #[test]
+    fn a_key_after_leading_punctuation_is_judged_and_one_in_the_detail_is_not_copied() {
+        let got = draft(&basis(
+            &[],
+            Some("?! sk-ant-api03-AAAABBBBCCCC is the key"),
+            &["src/login.rs"],
+        ));
+        assert_eq!(got, "chore: update login.rs");
+        let got = draft(&basis(
+            &[],
+            Some("Fix the login loop. The key is sk-ant-api03-AAAABBBBCCCC"),
+            &["src/login.rs"],
+        ));
+        assert_eq!(got, "fix: the login loop");
+        assert!(!got.contains("sk-ant"));
+    }
+
+    /// A path or an issue URL is how a prompt very often begins. It is not a
+    /// credential, so the title is still used (it once fell back to the files,
+    /// as `chore: update login.rs`).
+    #[test]
+    fn a_title_that_names_a_path_or_an_issue_url_is_still_used() {
+        for (title, kept) in [
+            (
+                "Fix https://github.com/Org/Repo2/issues/123",
+                "github.com/Org/Repo2/issues/123",
+            ),
+            (
+                "Fix https://github.com/Anthropics/Claude-Code/issues/12345",
+                "github.com/Anthropics/Claude-Code/issues/12345",
+            ),
+            (
+                "Fix the crash in /Users/jamie/Code/api2/Sources/App/Login.swift",
+                "/Users/jamie/Code/api2/Sources/App/Login.swift",
+            ),
+        ] {
+            let got = draft(&basis(&[], Some(title), &["src/login.rs"]));
+            assert!(got.starts_with("fix: "), "{title:?} gave {got:?}");
+            assert!(got.contains(kept), "{title:?} gave {got:?}");
+            check(&got);
+        }
+        assert_eq!(
+            draft(&basis(
+                &[],
+                Some("Fix the crash in /Users/jamie/Code/api2/Sources/App/Login.swift"),
+                &["src/login.rs"]
+            )),
+            "fix: the crash in /Users/jamie/Code/api2/Sources/App/Login.swift"
         );
     }
 
