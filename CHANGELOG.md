@@ -31,6 +31,24 @@ source of truth.
 
 ## [Unreleased]
 
+## [0.9.20] — 2026-12-02
+
+### Fixed
+
+- A linked worktree found under one of your folders no longer makes cohors list
+  a repository from anywhere on the disk. A worktree's repository is listed on
+  its account only when that repository is itself inside one of your folders
+  (and not in an ignored or hidden one) and its own record of its worktrees
+  names that folder, so a stray or copied folder whose `.git` file points at
+  some other repository lists nothing. A worktree is still never listed as a
+  repository of its own. A folder you type as a root yourself, as a plain path
+  rather than a pattern like `~/work/*`, that is a worktree still shows its
+  repository; a folder a pattern expands to does not. If you keep a repository
+  outside your folders and only its worktrees inside them, add the repository's
+  folder to `roots` to see it. A repository that records its worktrees by a
+  path relative to its own folder (newer git with `worktree.useRelativePaths`)
+  is checked the same way, and tests now cover that case.
+
 ## [0.9.19] — 2026-12-02
 
 ### Fixed

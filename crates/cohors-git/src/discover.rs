@@ -37,7 +37,12 @@
 //!    already carries every worktree wherever it lives (`~/.codex/worktrees`,
 //!    `~/.cursor/worktrees`, a sibling folder). So a worktree found under a
 //!    root is replaced by its repository, and two checkouts that are both
-//!    called `infra` can no longer be mistaken for two repositories.
+//!    called `infra` can no longer be mistaken for two repositories. That
+//!    repository is listed only when it is itself inside a root and records the
+//!    worktree (`worktrees/<name>/gitdir` points back at it); the one exception
+//!    is a root the person typed as a plain path that is a worktree itself
+//!    (`cohors <worktree>`), which shows its repository wherever it lives. A
+//!    folder a glob root (`~/work/*`) expanded to gets no such exception.
 //!
 //! Separately, `known` carries repos found earlier (by a `--deep` search):
 //! each one still on disk, under a root and not ignored joins the result, so a
@@ -182,11 +187,16 @@ fn walk(
     globs: GlobSet,
 ) -> BTreeSet<Utf8PathBuf> {
     let globs = Arc::new(globs);
+    // The roots the person typed as plain paths, canonical. Only these are
+    // "named" roots (see `admitted_owner`): a folder a glob expanded to is
+    // walked at depth 0 too, but nobody asked for that folder by name.
+    let named_roots = Arc::new(literal_root_dirs(&opts.roots));
 
     // Collected from many walker threads, so guard it behind a mutex.
     let found = Arc::new(Mutex::new(Vec::<Utf8PathBuf>::new()));
-    // The repositories that linked worktrees found on the way belong to: a
-    // worktree is never listed itself, its repository is (rule 5).
+    // The repositories that linked worktrees found on the way belong to, when
+    // `admitted_owner` let them in: a worktree is never listed itself, its
+    // repository is (rule 5).
     let owners = Arc::new(Mutex::new(Vec::<Utf8PathBuf>::new()));
     // The walk paths (as the walker spells them) of every repo seen so far, so
     // an entry can tell whether it sits inside a repo. The walker reads a
@@ -219,6 +229,7 @@ fn walk(
         let found = Arc::clone(&found);
         let owners = Arc::clone(&owners);
         let globs = Arc::clone(&globs);
+        let named_roots = Arc::clone(&named_roots);
         let repo_dirs = Arc::clone(&repo_dirs);
         Box::new(move |result| {
             let entry = match result {
@@ -293,12 +304,32 @@ fn walk(
             }
 
             // A linked worktree is a checkout of a repository, never a
-            // repository of its own (rule 5): wherever it sits, under the root
-            // or beside its repository, what is listed is the repository it
-            // belongs to. One whose repository is gone has nothing to list.
+            // repository of its own (rule 5): it is never listed itself. Its
+            // repository is listed on its account only when that repository
+            // is itself inside a root and its own record of its worktrees
+            // names this folder (see `admitted_owner`); otherwise there is
+            // nothing to list. One whose repository is gone has nothing either.
             if dot_git.is_file() {
-                if let Some(owner) = linked_owner(&dir) {
-                    if let Ok(mut guard) = owners.lock() {
+                if let Some((owner, name)) = linked_owner(&dir) {
+                    // A root the person typed out as a plain path is theirs
+                    // to ask about, so a worktree that is one lists its
+                    // repository wherever that lives. A folder a glob root
+                    // expanded to is not: it gets the normal in-root rule.
+                    let is_named_root = depth == 0
+                        && dir
+                            .canonicalize_utf8()
+                            .is_ok_and(|canonical| named_roots.contains(&canonical));
+                    let admitted = admitted_owner(
+                        owner,
+                        &name,
+                        &dir,
+                        is_named_root,
+                        root_dirs,
+                        globs.as_ref(),
+                    );
+                    if let Some(owner) = admitted
+                        && let Ok(mut guard) = owners.lock()
+                    {
                         guard.push(owner);
                     }
                     return WalkState::Skip;
@@ -340,8 +371,9 @@ fn walk(
         .expect("mutex not poisoned")
         .into_iter()
         .collect();
-    // The repositories the worktrees found belong to, unless they are ones the
-    // person asked to leave out or are tool folders themselves.
+    // The repositories the worktrees found belong to (already inside a root, or
+    // the owner of a root the person named), unless they are ones the person
+    // asked to leave out or are tool folders themselves.
     let owners = Arc::try_unwrap(owners)
         .expect("all walker threads finished")
         .into_inner()
@@ -383,12 +415,88 @@ fn inside_repo(path: &Path, depth: usize, repo_dirs: &RwLock<HashSet<PathBuf>>) 
 }
 
 /// The repository a linked worktree belongs to, when `dir` (whose `.git` is a
-/// file) is one: its main checkout, canonical. `None` for a submodule, for
-/// anything git cannot open, and when libgit2 is not built in.
-fn linked_owner(dir: &Utf8Path) -> Option<Utf8PathBuf> {
+/// file) is one: its main checkout, canonical, and the name the repository
+/// gives the worktree (its folder under `worktrees/`). `None` for a submodule,
+/// for anything git cannot open, and when libgit2 is not built in.
+///
+/// This is only what the folder's own `.git` file claims, and a folder can
+/// claim anything. Before the owner is listed on the worktree's account it
+/// goes through [`admitted_owner`].
+fn linked_owner(dir: &Utf8Path) -> Option<(Utf8PathBuf, String)> {
     match crate::snapshot::owning_repo(dir) {
-        Some((main, Some(_worktree))) => Some(main),
+        Some((main, Some(name))) => Some((main, name)),
         _ => None,
+    }
+}
+
+/// The repository to list because the linked worktree `dir` was found (rule
+/// 5), or `None` when a worktree is no reason to list anything.
+///
+/// A `.git` file is whatever its folder says it is, so a stray or hostile
+/// folder can name any repository as its owner. The owner is admitted only
+/// when both hold:
+/// - it would be listed anyway if it were remembered from an earlier search
+///   ([`admit_known`]: inside a root, in no ignored or sensitive folder), or
+///   `is_named_root` says the person typed `dir` itself as a root (a plain
+///   path, never a folder a glob such as `/home/me/work/*` expanded to); and
+/// - the owner's own record of that worktree points back at `dir`
+///   ([`registered_worktree`]), which a folder cannot forge for a repository
+///   it does not control.
+fn admitted_owner(
+    owner: Utf8PathBuf,
+    name: &str,
+    dir: &Utf8Path,
+    is_named_root: bool,
+    root_dirs: &[Utf8PathBuf],
+    globs: &GlobSet,
+) -> Option<Utf8PathBuf> {
+    if !registered_worktree(&owner, name, dir) {
+        return None;
+    }
+    if is_named_root {
+        return Some(owner);
+    }
+    admit_known(&[owner.to_string()], root_dirs, globs)
+        .into_iter()
+        .next()
+}
+
+/// Does `owner`'s own record of its linked worktree called `name` point back at
+/// `dir`? Git writes `<owner git dir>/worktrees/<name>/gitdir` when it makes a
+/// worktree: the path of that worktree's `.git` file. A folder whose `.git`
+/// file merely names `owner` (a copied worktree, a forged `commondir`) has no
+/// such record, or one that names another folder.
+fn registered_worktree(owner: &Utf8Path, name: &str, dir: &Utf8Path) -> bool {
+    // A bare repository is its own git folder; otherwise it is `<owner>/.git`.
+    let dot_git = owner.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        owner.to_path_buf()
+    };
+    let entry = git_dir.join("worktrees").join(name);
+    let Ok(text) = std::fs::read_to_string(entry.join("gitdir")) else {
+        return false;
+    };
+    let Some(recorded) = text.lines().next() else {
+        return false;
+    };
+    // Newer git can record the path relative to the entry's own folder.
+    let recorded = Path::new(recorded);
+    let recorded = if recorded.is_absolute() {
+        recorded.to_path_buf()
+    } else {
+        entry.as_std_path().join(recorded)
+    };
+    if recorded.file_name().is_none_or(|n| n != ".git") {
+        return false;
+    }
+    match (
+        recorded.parent().map(Path::canonicalize),
+        dir.as_std_path().canonicalize(),
+    ) {
+        (Some(Ok(recorded_dir)), Ok(here)) => recorded_dir == here,
+        _ => false,
     }
 }
 
@@ -519,6 +627,17 @@ fn admit_known(
             }
             Some(path)
         })
+        .collect()
+}
+
+/// The canonical folders of the `roots` entries that are plain paths: no glob
+/// character (`*`, `?`, `[`, `{`), so the person named exactly that folder.
+/// Entries that do not exist are left out.
+fn literal_root_dirs(roots: &[String]) -> HashSet<Utf8PathBuf> {
+    roots
+        .iter()
+        .filter(|root| !root.contains(['*', '?', '[', '{']))
+        .filter_map(|root| Utf8Path::new(root).canonicalize_utf8().ok())
         .collect()
 }
 

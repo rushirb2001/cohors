@@ -5,7 +5,7 @@
 //! resulting [`RepoSnapshot`]. Requires `git` on `PATH` — which any environment
 //! running cohors's tests will have.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -1086,10 +1086,12 @@ fn a_worktree_outside_the_roots_is_attached_to_its_repository_and_names_do_not_c
     assert!(snap.worktrees.iter().any(|w| w.name == "infra"));
 }
 
-/// A worktree under a root whose repository is somewhere else stands for that
-/// repository: it is listed (once), unless the person ignored it.
+/// A worktree found under a root stands for its repository only when that
+/// repository is itself inside a root: one that lives outside every root is
+/// not the person's to be shown, whichever worktree points at it. Nothing at
+/// all is listed for such a worktree, and not the worktree either.
 #[test]
-fn a_worktree_under_a_root_lists_its_repository_wherever_that_is() {
+fn a_worktree_does_not_list_a_repository_outside_every_root() {
     let tmp = TempDir::new().unwrap();
     let app = tmp.path().join("elsewhere/app");
     init_repo_with_commit(&app, "f", "1", "c");
@@ -1097,14 +1099,315 @@ fn a_worktree_under_a_root_lists_its_repository_wherever_that_is() {
     add_worktree(&app, &code.join("app-feat"), "feat");
     add_worktree(&app, &code.join("app-other"), "other");
 
-    let want = [canonical(&app).to_string()];
-    assert_eq!(found_under(&code, &opts_for(&code)), want, "listed once");
+    assert!(found_under(&code, &opts_for(&code)).is_empty());
+    let mut deep = opts_for(&code);
+    deep.deep = true;
+    assert!(found_under(&code, &deep).is_empty(), "deep too");
+    // Nor does remembering the repository bring it in: it is outside the root.
+    let mut known = opts_for(&code);
+    known.known = vec![app.to_str().unwrap().to_string()];
+    assert!(found_under(&code, &known).is_empty(), "nor from memory");
+
+    // With the repository's folder a root as well, it is listed, once.
+    let both = DiscoveryOptions {
+        roots: vec![
+            code.to_str().unwrap().to_string(),
+            tmp.path().join("elsewhere").to_str().unwrap().to_string(),
+        ],
+        ..opts_for(&code)
+    };
+    let found = found_under(&code, &both);
+    assert_eq!(found, [canonical(&app).to_string()], "{found:?}");
+}
+
+/// A worktree under a root still brings in its repository when that repository
+/// is inside a root too and the walk would not reach it by itself (here it is
+/// deeper than the search goes), unless the person ignored it.
+#[test]
+fn a_worktree_lists_its_repository_when_that_is_inside_a_root() {
+    let tmp = TempDir::new().unwrap();
+    let code = tmp.path().join("code");
+    let app = code.join("a/b/c/app");
+    init_repo_with_commit(&app, "f", "1", "c");
+    add_worktree(&app, &code.join("app-feat"), "feat");
+    add_worktree(&app, &code.join("app-other"), "other");
+
     let mut opts = opts_for(&code);
-    opts.ignore = vec!["**/elsewhere/**".to_string()];
+    opts.max_depth = 1; // reaches the worktrees, not the repository
+    assert_eq!(found_under(&code, &opts), ["a/b/c/app"], "listed once");
+    opts.ignore = vec!["**/c/**".to_string()];
     assert!(
         found_under(&code, &opts).is_empty(),
         "an ignored repo stays out"
     );
+}
+
+/// A bare repository inside a root is listed on its worktrees' account too:
+/// its record of them is in its own folder rather than under `.git`.
+#[test]
+fn a_worktree_lists_a_bare_repository_inside_a_root() {
+    let tmp = TempDir::new().unwrap();
+    let code = tmp.path().join("code");
+    let upstream = tmp.path().join("upstream");
+    init_repo_with_commit(&upstream, "f", "1", "c");
+    let bare = code.join("a/b/mirror.git");
+    std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            upstream.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    // Some environments set `safe.bareRepository=explicit`; say otherwise for
+    // this one command (see the bare-repository test above).
+    git(
+        &bare,
+        &[
+            "-c",
+            "safe.bareRepository=all",
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            code.join("mirror-wt").to_str().unwrap(),
+        ],
+    );
+
+    let mut opts = opts_for(&code);
+    opts.max_depth = 1;
+    assert_eq!(found_under(&code, &opts), ["a/b/mirror.git"]);
+}
+
+/// The folder a forged worktree stands in, under `code`: its `.git` file names
+/// `gitdir`, a folder of its own making whose `commondir` names `victim`'s git
+/// folder, which is what git reads to find a worktree's repository. Nothing in
+/// `victim` knows about it.
+fn forge_worktree_of(victim: &Path, code: &Path) -> PathBuf {
+    let evil = code.join("evil");
+    let fake = evil.join("fake-git-dir");
+    std::fs::create_dir_all(&fake).unwrap();
+    write(&fake, "HEAD", "ref: refs/heads/main\n");
+    write(
+        &fake,
+        "commondir",
+        &format!("{}\n", victim.join(".git").display()),
+    );
+    write(
+        &fake,
+        "gitdir",
+        &format!("{}\n", evil.join(".git").display()),
+    );
+    write(&evil, ".git", &format!("gitdir: {}\n", fake.display()));
+    evil
+}
+
+/// A folder whose `.git` file merely names a repository as its owner, with a
+/// forged `commondir`, lists nothing: the repository has no worktree by that
+/// name. The repository is inside the root, so only this check keeps it out
+/// (here it is too deep for the walk to reach it by itself).
+#[test]
+fn a_forged_worktree_does_not_list_the_repository_it_names() {
+    let tmp = TempDir::new().unwrap();
+    let code = tmp.path().join("code");
+    let victim = code.join("a/b/c/victim");
+    init_repo_with_commit(&victim, "f", "1", "c");
+    let evil = forge_worktree_of(&victim, &code);
+    // The forgery works as far as git is concerned: it reads a worktree of
+    // the victim. So the walk's own check is what stops it.
+    assert_eq!(
+        owning_repo(utf8(&evil)),
+        Some((canonical(&victim), Some("fake-git-dir".to_string())))
+    );
+
+    let mut opts = opts_for(&code);
+    opts.max_depth = 1;
+    assert!(found_under(&code, &opts).is_empty(), "{:?}", opts.max_depth);
+    opts.deep = true;
+    // Deep, the walk reaches the victim by itself: the forged folder adds
+    // nothing to it and is not listed on its own.
+    assert_eq!(found_under(&code, &opts), ["a/b/c/victim"], "deep");
+    // Named as a root itself, it still lists nothing: the same check holds.
+    let mut as_root = opts_for(&evil);
+    assert!(found_under(&evil, &as_root).is_empty(), "as a root");
+    as_root.deep = true;
+    assert!(found_under(&evil, &as_root).is_empty(), "as a deep root");
+}
+
+/// A copy of a real worktree's folder keeps the `.git` file that names the
+/// original's entry, but the repository's record of that worktree points at
+/// the original, so the copy lists nothing.
+#[test]
+fn a_copied_worktree_does_not_list_the_repository_it_names() {
+    let tmp = TempDir::new().unwrap();
+    let code = tmp.path().join("code");
+    let app = code.join("a/b/c/app");
+    init_repo_with_commit(&app, "f", "1", "c");
+    let original = tmp.path().join("elsewhere/feat");
+    add_worktree(&app, &original, "feat");
+    let copy = code.join("copy");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::copy(original.join(".git"), copy.join(".git")).unwrap();
+    assert_eq!(
+        owning_repo(utf8(&copy)),
+        Some((canonical(&app), Some("feat".to_string()))),
+        "git reads the copy as that repository's worktree"
+    );
+
+    let mut opts = opts_for(&code);
+    opts.max_depth = 1;
+    assert!(found_under(&code, &opts).is_empty());
+    // The original, a root of its own, still lists its repository.
+    assert_eq!(
+        found_under(&original, &opts_for(&original)),
+        [canonical(&app).to_string()]
+    );
+}
+
+/// A repository too deep for `max_depth = 1` (`code/a/b/c/app`) with one linked
+/// worktree the walk does reach (`code/app-feat`). Returns `(code, entry)`:
+/// `entry` is the repository's own record of that worktree, the folder
+/// `app/.git/worktrees/app-feat` whose `gitdir` file says where the worktree is.
+fn deep_repo_with_shallow_worktree(tmp: &Path) -> (PathBuf, PathBuf) {
+    let code = tmp.join("code");
+    let app = code.join("a/b/c/app");
+    init_repo_with_commit(&app, "f", "1", "c");
+    add_worktree(&app, &code.join("app-feat"), "feat");
+    let entry = app.join(".git/worktrees/app-feat");
+    assert!(entry.join("gitdir").is_file(), "git recorded the worktree");
+    (code, entry)
+}
+
+/// Overwrite the repository's record of its worktree (`entry/gitdir`) with
+/// `target` spelled relative to the record's own folder, the way git 2.48+
+/// writes it when `worktree.useRelativePaths` is on. Written by hand so the test
+/// does not depend on the installed git's version or config. `target` and
+/// `entry` both sit under `tmp`, so each folder of `entry` below it is one `..`.
+/// Returns the text written.
+fn record_worktree_relatively(tmp: &Path, entry: &Path, target: &Path) -> String {
+    let climb = entry.strip_prefix(tmp).unwrap().components().count();
+    let recorded = format!(
+        "{}{}\n",
+        "../".repeat(climb),
+        target.strip_prefix(tmp).unwrap().display()
+    );
+    write(entry, "gitdir", &recorded);
+    recorded
+}
+
+/// A repository that records its worktree by a relative path (git 2.48+ with
+/// `worktree.useRelativePaths`) is still listed on that worktree's account: the
+/// recorded path is read from the record's own folder, then compared to the
+/// worktree's folder. This is the branch every other fixture skips, since
+/// `git worktree add` writes an absolute path by default.
+#[test]
+fn a_worktree_recorded_by_a_relative_path_still_lists_its_repository() {
+    let tmp = TempDir::new().unwrap();
+    let (code, entry) = deep_repo_with_shallow_worktree(tmp.path());
+    let mut opts = opts_for(&code);
+    opts.max_depth = 1; // reaches the worktree, not the repository
+    assert_eq!(found_under(&code, &opts), ["a/b/c/app"], "absolute record");
+
+    let recorded = record_worktree_relatively(tmp.path(), &entry, &code.join("app-feat/.git"));
+    assert!(
+        recorded.starts_with("../") && !Path::new(recorded.trim_end()).is_absolute(),
+        "the record is relative: {recorded:?}"
+    );
+    assert_eq!(found_under(&code, &opts), ["a/b/c/app"], "relative record");
+}
+
+/// The negative twin: a relative record that resolves to some other folder, one
+/// that exists and one that is not there at all, names no worktree of this
+/// repository, so nothing is listed. The repository is inside the root, so only
+/// the record keeps it out.
+#[test]
+fn a_worktree_recorded_by_a_relative_path_to_another_folder_lists_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let (code, entry) = deep_repo_with_shallow_worktree(tmp.path());
+    let mut opts = opts_for(&code);
+    opts.max_depth = 1;
+
+    // Another folder that exists, outside the root so the walk never visits it.
+    let decoy = tmp.path().join("decoy");
+    std::fs::create_dir_all(&decoy).unwrap();
+    write(&decoy, ".git", "gitdir: nowhere\n");
+    record_worktree_relatively(tmp.path(), &entry, &decoy.join(".git"));
+    assert!(found_under(&code, &opts).is_empty(), "an existing decoy");
+
+    // Right worktree, but the path climbs one folder too few, so it lands on a
+    // folder that does not exist.
+    let short = record_worktree_relatively(tmp.path(), &entry, &code.join("app-feat/.git"));
+    write(
+        &entry,
+        "gitdir",
+        short.strip_prefix("../").expect("a relative record"),
+    );
+    assert!(found_under(&code, &opts).is_empty(), "one folder short");
+
+    // Put the right record back and the repository is listed again, so the
+    // fixture was never empty for some other reason.
+    record_worktree_relatively(tmp.path(), &entry, &code.join("app-feat/.git"));
+    assert_eq!(found_under(&code, &opts), ["a/b/c/app"], "restored");
+}
+
+/// `opts` with `pattern` as the one root, as the config would carry a glob.
+fn opts_for_pattern(pattern: &str, like: &Path) -> DiscoveryOptions {
+    DiscoveryOptions {
+        roots: vec![pattern.to_string()],
+        ..opts_for(like)
+    }
+}
+
+/// Only a root the person typed as a plain path may be a worktree that lists
+/// its repository wherever that lives. A folder a glob root (`globroot/*`)
+/// expanded to is walked at depth 0 as well, but nobody named it: its worktree
+/// gets the normal rule, so a repository outside every root lists nothing.
+#[test]
+fn a_folder_a_glob_root_expands_to_does_not_list_a_repository_outside_every_root() {
+    let tmp = TempDir::new().unwrap();
+    let app = tmp.path().join("outside/app");
+    init_repo_with_commit(&app, "f", "1", "c");
+    let globroot = tmp.path().join("globroot");
+    let wt2 = globroot.join("wt2");
+    add_worktree(&app, &wt2, "feat");
+    let glob = format!("{}/*", globroot.display());
+
+    let mut opts = opts_for_pattern(&glob, &globroot);
+    assert!(found_under(tmp.path(), &opts).is_empty(), "{opts:?}");
+    opts.deep = true;
+    assert!(found_under(tmp.path(), &opts).is_empty(), "deep too");
+    // Nor does remembering the repository bring it in: it is outside the roots.
+    opts.known = vec![app.to_str().unwrap().to_string()];
+    assert!(found_under(tmp.path(), &opts).is_empty(), "nor from memory");
+
+    // The same folder typed out as a root is the person's own ask, and lists
+    // its repository, alone or beside the glob.
+    let want = [canonical(&app).to_string()];
+    assert_eq!(found_under(&wt2, &opts_for(&wt2)), want, "named alone");
+    let both = DiscoveryOptions {
+        roots: vec![glob, wt2.to_str().unwrap().to_string()],
+        ..opts_for(&globroot)
+    };
+    assert_eq!(found_under(tmp.path(), &both), ["outside/app"], "named too");
+}
+
+/// The normal rule holds for the folders a glob root expands to: a worktree
+/// brings in its repository when that is inside one of them, even when the walk
+/// does not reach it (it sits below the depth the search goes to).
+#[test]
+fn a_folder_a_glob_root_expands_to_lists_a_repository_inside_another() {
+    let tmp = TempDir::new().unwrap();
+    let globroot = tmp.path().join("globroot");
+    let app = globroot.join("a/deep/app");
+    init_repo_with_commit(&app, "f", "1", "c");
+    add_worktree(&app, &globroot.join("b"), "feat");
+
+    let mut opts = opts_for_pattern(&format!("{}/*", globroot.display()), &globroot);
+    opts.max_depth = 0; // the expanded folders themselves, nothing below them
+    assert_eq!(found_under(tmp.path(), &opts), ["globroot/a/deep/app"]);
 }
 
 /// A worktree whose repository has been deleted cannot be opened, so it is not
